@@ -4,6 +4,7 @@
  *   只在她「想说话」时调 ChatService.proactive（不会伪造用户消息），
  *   有冷却/每小时上限/夜间安静，避免刷屏和偷偷花钱。
  */
+import { PetdError } from '@petd/protocol';
 import type { ChatProactiveResult, ChatService } from '../chat/service.js';
 import type { PetdConfig } from '../kernel/config.js';
 
@@ -126,23 +127,55 @@ export class InitiativeService {
     };
   }
 
-  /** 手动让她现在开口（不受空闲/冷却限制，只受总开关和暂停影响） */
+  /**
+   * 手动让她现在开口：绕过「空闲门槛」和「最小间隔」（这是主人主动叫她说），
+   * 但总开关、暂停、夜间安静、每小时上限仍然拦——先判定再花钱，拦住时抛 E_UNAVAILABLE。
+   */
   async speakNow(reason = 'manual'): Promise<ChatProactiveResult> {
     const cfg = this.options.config();
-    const result = await this.options.chat.proactive({ reason, instruction: this.pickOpener() });
-    this.lastSpokeAt = this.now();
-    this.spokes.push(this.lastSpokeAt);
-    this.spoken += 1;
-    this.lastReason = reason;
-    this.options.logger?.info?.('主动开口（手动）', { reason, sessionId: result.session.id, chars: result.assistantMessage.content.length });
-    this.options.publish?.('initiative.spoke', {
-      reason,
-      sessionId: result.session.id,
-      text: result.assistantMessage.content,
-      usage: result.reply.usage,
-      enabled: cfg.enabled,
-    });
-    return result;
+    const now = this.now();
+    const decision = this.decide(cfg, now, { manual: true });
+    if (!decision.ok) {
+      throw new PetdError('E_UNAVAILABLE', this.blockedMessage(cfg, decision.reason));
+    }
+    if (this.busy) throw new PetdError('E_UNAVAILABLE', '她正在说上一句，等这一句说完再叫');
+    this.busy = true;
+    try {
+      const result = await this.options.chat.proactive({ reason, instruction: this.pickOpener() });
+      const at = this.now();
+      this.lastSpokeAt = at;
+      this.spokes.push(at);
+      this.spoken += 1;
+      this.lastReason = reason;
+      this.lastError = null;
+      this.options.logger?.info?.('主动开口（手动）', { reason, sessionId: result.session.id, chars: result.assistantMessage.content.length });
+      this.options.publish?.('initiative.spoke', {
+        reason,
+        sessionId: result.session.id,
+        text: result.assistantMessage.content,
+        usage: result.reply.usage,
+        enabled: cfg.enabled,
+        manual: true,
+      });
+      return result;
+    } catch (e) {
+      this.lastError = (e as Error).message;
+      this.options.logger?.warn?.('手动开口失败', { reason, error: this.lastError });
+      throw e;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private blockedMessage(cfg: PetdConfig['initiative'], reason: string): string {
+    if (reason === 'disabled') return '主动聊天没开（config.initiative.enabled=false）';
+    if (reason === 'paused') return '她现在被暂停了，先恢复再说话';
+    if (reason === 'quiet-hours') {
+      return `现在是夜间安静时段（${cfg.quietHours.start}–${cfg.quietHours.end}），先休息吧`;
+    }
+    if (reason === 'rate-limit') return `这一小时说得够多了（上限 ${cfg.maxPerHour} 条），等会儿再聊`;
+    if (reason === 'busy') return '她正在说上一句，等这一句说完再叫';
+    return `现在还不适合开口：${reason}`;
   }
 
   /** 定时检查一次：该说话就说话，不该说就跳过 */
@@ -190,7 +223,7 @@ export class InitiativeService {
     }
   }
 
-  private decide(cfg: PetdConfig['initiative'], now: number): { ok: boolean; reason: string } {
+  private decide(cfg: PetdConfig['initiative'], now: number, opts: { manual?: boolean } = {}): { ok: boolean; reason: string } {
     if (!cfg.enabled) return { ok: false, reason: 'disabled' };
     if (this.options.paused?.() === true) return { ok: false, reason: 'paused' };
     if (cfg.quietHours.enabled && inQuietHours(now, cfg.quietHours.start, cfg.quietHours.end)) {
@@ -198,6 +231,7 @@ export class InitiativeService {
     }
     this.spokes = this.pruneSpokes(now);
     if (this.spokes.length >= cfg.maxPerHour) return { ok: false, reason: 'rate-limit' };
+    if (opts.manual === true) return { ok: true, reason: 'manual' };
     if (this.lastSpokeAt !== null && now - this.lastSpokeAt < cfg.minGapMinutes * 60_000) {
       return { ok: false, reason: 'cooldown' };
     }

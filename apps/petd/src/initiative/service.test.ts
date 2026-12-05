@@ -120,13 +120,38 @@ test('运行暂停时不开口', async () => {
   assert.equal(r.reason, 'paused');
 });
 
-test('手动开口不受冷却/空闲限制；失败只记 lastError', async () => {
-  const h = makeService({ lastActivityAt: Date.now(), cfg: { enabled: false } });
-  const r = await h.service.speakNow('manual');
-  assert.equal(r.assistantMessage.content, '嗨，我来找你聊天啦。');
-  assert.equal(h.calls.length, 1);
-  assert.equal(h.events.at(-1), 'initiative.spoke');
+test('手动开口绕过冷却/空闲，但总开关/暂停/夜间安静/上限仍然拦', async () => {
+  // 绕过冷却与空闲：主人刚活动过、连说两次也不受 minGap 限制
+  const h = makeService({ lastActivityAt: new Date(2026, 5, 1, 12, 0, 0).getTime() });
+  const r1 = await h.service.speakNow('manual');
+  assert.equal(r1.assistantMessage.content, '嗨，我来找你聊天啦。');
+  await h.service.speakNow('manual');
+  assert.equal(h.calls.length, 2);
 
+  // 夜间安静：先判定再花钱（不调模型）
+  const late = new Date(2026, 5, 1, 23, 30, 0).getTime();
+  const quiet = makeService({ now: () => late, cfg: { quietHours: { enabled: true, start: '23:00', end: '07:00' } } });
+  await assert.rejects(() => quiet.service.speakNow('manual'), /夜间安静时段/);
+  assert.equal(quiet.calls.length, 0);
+
+  // 暂停
+  const paused = makeService({ paused: true });
+  await assert.rejects(() => paused.service.speakNow('manual'), /被暂停/);
+  assert.equal(paused.calls.length, 0);
+
+  // 总开关关着也拦
+  const off = makeService({ cfg: { enabled: false } });
+  await assert.rejects(() => off.service.speakNow('manual'), /主动聊天没开/);
+  assert.equal(off.calls.length, 0);
+
+  // 每小时上限
+  const capped = makeService({ cfg: { maxPerHour: 1 } });
+  await capped.service.speakNow('manual');
+  await assert.rejects(() => capped.service.speakNow('manual'), /说得够多了/);
+  assert.equal(capped.calls.length, 1);
+});
+
+test('主动开口失败只记 lastError 不影响运行', async () => {
   const bad = makeService({ chatFail: true });
   await bad.service.tick();
   assert.match(String(bad.service.status().lastError), /模型抽风了/);
