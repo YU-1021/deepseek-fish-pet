@@ -110,4 +110,35 @@ describe('PetOverlay mood interaction', () => {
     expect(pet.textContent).toBe('');
     expect(pet.classList.contains('pet-chat-nudge')).toBe(false);
   });
+
+  it('plays one matching motion for each assistant sentence in order', async () => {
+    render(<App/>);
+    await screen.findByLabelText('蓝色大肥鱼女仆，待机呼吸动画');
+    const pet = screen.getByTitle('点一下戳戳 · 拖动移动 · 右键菜单');
+    const artwork = pet.querySelector('.pet-float')!;
+    vi.useFakeTimers();
+    act(() => { for (const listener of mocks.events) listener({ type: 'event', event: 'chat.assistant_message', data: { message: { content: '你好呀！太棒了！别难过，我陪着你。' } } }); });
+    expect(artwork.classList.contains('pet-speech-greet')).toBe(true);
+    act(() => { vi.advanceTimersByTime(830); });
+    expect(artwork.classList.contains('pet-speech-happy')).toBe(true);
+    act(() => { vi.advanceTimersByTime(830); });
+    expect(artwork.classList.contains('pet-speech-comfort')).toBe(true);
+    act(() => { vi.advanceTimersByTime(830); });
+    expect([...artwork.classList].some((name) => name.startsWith('pet-speech-'))).toBe(false);
+    vi.useRealTimers();
+  });
+
+  it('drops queued speech motions when the user starts another turn', async () => {
+    render(<App/>);
+    await screen.findByLabelText('蓝色大肥鱼女仆，待机呼吸动画');
+    const pet = screen.getByTitle('点一下戳戳 · 拖动移动 · 右键菜单');
+    const artwork = pet.querySelector('.pet-float')!;
+    vi.useFakeTimers();
+    act(() => { for (const listener of mocks.events) listener({ type: 'event', event: 'chat.assistant_message', data: { message: { content: '你好呀！太棒了！' } } }); });
+    expect(artwork.classList.contains('pet-speech-greet')).toBe(true);
+    act(() => { for (const listener of mocks.events) listener({ type: 'event', event: 'chat.user_message', data: { message: { content: '谢谢' } } }); });
+    act(() => { vi.advanceTimersByTime(3000); });
+    expect([...artwork.classList].some((name) => name.startsWith('pet-speech-'))).toBe(false);
+    vi.useRealTimers();
+  });
 });

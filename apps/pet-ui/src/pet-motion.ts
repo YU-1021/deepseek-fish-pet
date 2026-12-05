@@ -1,0 +1,25 @@
+export const petMotionKinds = ['greet', 'happy', 'comfort', 'curious', 'surprised', 'sorry', 'thinking', 'farewell', 'shy', 'no', 'explain', 'talk'] as const;
+export type PetMotion = typeof petMotionKinds[number];
+
+export function splitAssistantSentences(content: string): string[] {
+  return (content.match(/[^。！？!?；;\n\r]+[。！？!?；;]?/gu) ?? [])
+    .map((sentence) => sentence.trim())
+    .filter(Boolean);
+}
+
+export function classifyPetMotion(sentence: string): PetMotion {
+  const text = sentence.toLowerCase();
+  if (/你好|您好|嗨|哈喽|早上好|晚上好|见到你|hello|hi\b|hey\b/.test(text)) return 'greet';
+  if (/再见|回头见|拜拜|晚安|下次见|goodbye|bye\b|see you/.test(text)) return 'farewell';
+  if (/抱歉|对不起|不好意思|是我疏忽|我错了|sorry|my mistake/.test(text)) return 'sorry';
+  if (/别难过|别担心|没关系|辛苦了|我陪着你|抱抱|听起来.*(难|累|委屈)|that's hard|i'm here/.test(text)) return 'comfort';
+  if (/哇|天哪|竟然|居然|没想到|真的假的|不会吧|really\?|wow\b|no way/.test(text)) return 'surprised';
+  if (/恭喜|太棒|真棒|好耶|成功了|太好了|开心|高兴|做到了|amazing|wonderful|congrat/.test(text)) return 'happy';
+  if (/喜欢你|爱你|想你|心疼你|最喜欢|love you|miss you/.test(text)) return 'shy';
+  if (/[？?]|吗[？?！!。]?$|是不是|要不要|怎么样|可以吗|对不对/.test(text)) return 'curious';
+  if (/让我想想|我想一想|仔细想|考虑一下|我推测|可能是|也许|不太确定|let me think|maybe\b/.test(text)) return 'thinking';
+  if (/不可以|不能这样|先别|不要|拒绝|不建议|千万别|不行|won't|shouldn't|don't do/.test(text)) return 'no';
+  if (/首先|接下来|原因是|这意味着|具体来说|简单来说|步骤是|可以这样|例如|for example|first,|next,/.test(text)) return 'explain';
+  if (/我会|我来|记得|注意|已经|现在|可以|需要|完成了|好的/.test(text)) return 'talk';
+  return 'talk';
+}

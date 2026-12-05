@@ -14,6 +14,8 @@ import type { QueuedAttachment } from './memory-panel';
 import { t } from './i18n';
 import { SkillsSettingsPanel } from './skills-panel';
 import { SecondarySettingsPanels } from './secondary-settings';
+import { classifyPetMotion, splitAssistantSentences } from './pet-motion';
+import type { PetMotion } from './pet-motion';
 import fishIdle from './assets/fish-idle.webm';
 import clickDuck from './assets/click-duck.wav';
 
@@ -248,7 +250,44 @@ function PetOverlay() {
   const queuedPresence = useRef<{ id: string; kind: string } | null>(null);
   const presenceTimer = useRef<number | undefined>(undefined);
   const presenceAnimationTimer = useRef<number | undefined>(undefined);
+  const speechMotionQueue = useRef<PetMotion[]>([]);
+  const speechMotionTimer = useRef<number | undefined>(undefined);
+  const speechMotionActive = useRef(false);
+  const [speechMotion, setSpeechMotion] = useState<PetMotion | ''>('');
   const [reaction, setReaction] = useState<{ en: string; zh: string } | null>(null);
+  function clearSpeechMotions() {
+    speechMotionQueue.current = [];
+    speechMotionActive.current = false;
+    if (speechMotionTimer.current) window.clearTimeout(speechMotionTimer.current);
+    speechMotionTimer.current = undefined;
+    setSpeechMotion('');
+  }
+  function playNextSpeechMotion() {
+    if (pointerStart.current || !petFloat.current) {
+      speechMotionTimer.current = window.setTimeout(playNextSpeechMotion, 220);
+      return;
+    }
+    const next = speechMotionQueue.current.shift();
+    if (!next) {
+      speechMotionActive.current = false;
+      speechMotionTimer.current = undefined;
+      setSpeechMotion('');
+      return;
+    }
+    speechMotionActive.current = true;
+    setSpeechMotion(next);
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+    speechMotionTimer.current = window.setTimeout(() => {
+      setSpeechMotion('');
+      speechMotionTimer.current = window.setTimeout(playNextSpeechMotion, reducedMotion ? 25 : 110);
+    }, reducedMotion ? 80 : 720);
+  }
+  function queueSpeechMotions(content: string) {
+    const motions = splitAssistantSentences(content).map(classifyPetMotion);
+    if (!motions.length) return;
+    speechMotionQueue.current.push(...motions);
+    if (!speechMotionTimer.current) playNextSpeechMotion();
+  }
   function syncPetHitRegions() {
     const overlay = document.querySelector('.pet-overlay');
     const video = petVideo.current;
@@ -324,7 +363,7 @@ function PetOverlay() {
     let live = true;
     const animateWhenQuiet = () => {
       if (!live || !queuedPresence.current) return;
-      if (pointerStart.current || Date.now() - lastInteractionAt.current < 10_000) {
+      if (pointerStart.current || speechMotionActive.current || speechMotionQueue.current.length > 0 || Date.now() - lastInteractionAt.current < 10_000) {
         presenceTimer.current = window.setTimeout(animateWhenQuiet, 1500);
         return;
       }
@@ -340,7 +379,17 @@ function PetOverlay() {
       presenceAnimationTimer.current = window.setTimeout(() => pet.classList.remove(`pet-presence-${activity.kind}`), 2200);
     };
     const unsubscribe = subscribeEvents((frame) => {
-      if (frame.event === 'chat.user_message' || frame.event === 'chat.assistant_message') lastInteractionAt.current = Date.now();
+      if (frame.event === 'chat.user_message') {
+        lastInteractionAt.current = Date.now();
+        clearSpeechMotions();
+        return;
+      }
+      if (frame.event === 'chat.assistant_message') {
+        lastInteractionAt.current = Date.now();
+        const message = frame.data?.message;
+        queueSpeechMotions(String(message?.content ?? frame.data?.content ?? ''));
+        return;
+      }
       if (frame.event !== 'presence.activity' || frame.data?.quiet !== true) return;
       const kind = String(frame.data.kind ?? 'idle');
       if (!['groom', 'stretch', 'window', 'nap', 'tidy', 'idle'].includes(kind)) return;
@@ -352,6 +401,8 @@ function PetOverlay() {
       live = false; unsubscribe();
       if (presenceTimer.current) window.clearTimeout(presenceTimer.current);
       if (presenceAnimationTimer.current) window.clearTimeout(presenceAnimationTimer.current);
+      if (speechMotionTimer.current) window.clearTimeout(speechMotionTimer.current);
+      speechMotionQueue.current = [];
     };
   }, []);
   async function poke() {
@@ -361,6 +412,7 @@ function PetOverlay() {
     } catch { /* pet window keeps the interaction quiet when petd is offline */ }
   }
   function playClickFeedback() {
+    clearSpeechMotions();
     setReaction(pokeReactions[Math.floor(Math.random() * pokeReactions.length)]);
     if (reactionTimer.current) window.clearTimeout(reactionTimer.current);
     reactionTimer.current = window.setTimeout(() => setReaction(null), 6000);
@@ -426,7 +478,7 @@ function PetOverlay() {
   return <div className="pet-overlay" onContextMenu={(event) => { event.preventDefault(); void window.petdBootstrap?.showPetMenu(); }} title="点一下戳戳 · 拖动移动 · 右键菜单">
     <svg className="pet-alpha-filter" aria-hidden="true"><defs><filter id="pet-alpha-fix"><feComponentTransfer><feFuncA type="linear" slope="1" intercept="-0.0039215686"/></feComponentTransfer></filter></defs></svg>
     <div className="pet-art-target" onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel}>
-      <div ref={petFloat} className="pet-float"><video ref={petVideo} onLoadedData={syncPetHitRegions} src={fishIdle} autoPlay loop muted playsInline aria-label="蓝色大肥鱼女仆，待机呼吸动画"/></div>
+      <div ref={petFloat} className={`pet-float${speechMotion ? ` pet-speech-${speechMotion}` : ''}`}><video ref={petVideo} onLoadedData={syncPetHitRegions} src={fishIdle} autoPlay loop muted playsInline aria-label="蓝色大肥鱼女仆，待机呼吸动画"/></div>
     </div>
     {reaction && <div className="pet-reply-bubble" role="status" aria-live="polite"><div className="en">{reaction.en}</div><div className="zh">{reaction.zh}</div></div>}
   </div>;

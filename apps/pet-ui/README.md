@@ -22,7 +22,9 @@ The Memory panel uses `memory.list/read/write/history/diff` and `blob.list/put/g
 
 Settings shows petd-backed mood, affection, energy, recent history, and read-only mood config. Exact values are hidden by default; the debug checkbox is stored in local UI preferences. The pet window shows the idle portrait and a short bilingual reaction bubble after a click; it plays the bundled `dsh-pet` click sound, runs the legacy Q-bounce animation, and sends `mood.poke` without adding mood indicators or expression overlays. The settings view subscribes to `mood.changed` and reloads `mood.status` on reconnect; pet-ui does not calculate chat mood changes.
 
-Mock coverage: `pnpm --filter @petd/pet-ui test` — 19 component checks passing.
+Assistant replies are split at Chinese and English sentence punctuation. Each sentence queues a subtle portrait motion chosen from 12 cues: greeting, happy, comfort, curious, surprised, apology, thinking, farewell, shy, refusal, explanation, or a gentle speaking nod. A new user turn or a pet poke clears stale queued motions; quiet-presence activity waits until speech motions finish. The animation only transforms the portrait video inside its fixed-size frame, so it never moves the pet window or changes its hit-region geometry. `prefers-reduced-motion` shortens the motion for users who request less animation.
+
+Mock coverage: `pnpm --filter @petd/pet-ui test` — 40 checks passing.
 
 Real petd smoke run (using `%TEMP%\petd-ui-dev`, not the default home): connected at `127.0.0.1:63826`, sent one `chat.send`, completed one `mood.evaluate`, and clicked the pet once to verify a `mood.poke` event updated the three rings. No additional model calls were made. The initial state and results persist in the temporary home.
 
@@ -37,6 +39,6 @@ Click feedback ports the legacy reaction bubble below the portrait, with its bil
 ## Screenshots and build evidence
 
 Build: `pnpm --filter @petd/pet-ui build` — passing.
-Tests: `pnpm --filter @petd/pet-ui test` — 19 component checks passing.
+Tests: `pnpm --filter @petd/pet-ui test` — 40 checks passing.
 
 The chat-window UI and Electron main-process wiring are implemented. M7 smoke testing exercised one real chat generation, one mood evaluation, and a poke event against the isolated petd home above. The pet window uses the transparent idle animation from `dsh-pet`; Coopanion's full layered model and richer movement remain future visual polish.
