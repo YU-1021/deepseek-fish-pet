@@ -20,6 +20,12 @@ describe('pet sentence motions', () => {
     ['先别这样做。', 'no'],
     ['首先检查输入，再看结果。', 'explain'],
     ['我会继续帮你整理。', 'talk'],
+    ['我有点不太明白，这是什么意思？', 'confused'],
+    ['安全起见，请特别注意这个步骤。', 'serious'],
+    ['加油，我相信你可以做到。', 'encourage'],
+    ['交给我吧，看我的。', 'proud'],
+    ['嘿嘿，刚才是逗你的。', 'playful'],
+    ['你慢慢说，我在认真听。', 'listen'],
   ] as const)('maps "%s" to %s', (sentence, expected) => {
     expect(classifyPetMotion(sentence)).toBe(expected);
   });
