@@ -67,6 +67,12 @@ export interface LlmMessage {
   toolCalls?: LlmToolCall[];
   /** role=tool 时：对应的 tool_call_id */
   toolCallId?: string;
+  /**
+   * role=assistant 时：模型的思考内容（reasoning_content）。
+   * 开了思考模式后，带 tools 的请求必须把历史 assistant 的 reasoning_content 原样回传；
+   * 旧消息没有就回空串（实测空串可满足接口校验）。
+   */
+  reasoning?: string;
 }
 
 /** 发给模型的工具声明（OpenAI function calling 格式） */
@@ -93,6 +99,8 @@ export interface LlmReply {
   finishReason?: string;
   /** 模型要求调用的工具（有值时 text 通常为空） */
   toolCalls?: LlmToolCall[];
+  /** 思考模式的思考内容（reasoning_content），回传历史时要带上 */
+  reasoning?: string;
 }
 
 export interface LlmClientOptions {
@@ -169,13 +177,15 @@ function pickNumber(rec: Record<string, unknown>, key: string): number | undefin
 }
 
 /** 内部消息 → OpenAI 兼容 wire 格式（tool_calls / tool_call_id 只在需要时出现） */
-function toWireMessage(m: LlmMessage): Record<string, unknown> {
-  if (m.role === 'assistant' && m.toolCalls && m.toolCalls.length > 0) {
-    return {
-      role: 'assistant',
-      content: m.content || null,
-      tool_calls: m.toolCalls.map((tc) => ({ id: tc.id, type: 'function', function: { name: tc.name, arguments: tc.arguments } })),
-    };
+function toWireMessage(m: LlmMessage, includeReasoning: boolean): Record<string, unknown> {
+  if (m.role === 'assistant') {
+    const wire: Record<string, unknown> = { role: 'assistant', content: m.content || null };
+    if (m.toolCalls && m.toolCalls.length > 0) {
+      wire['tool_calls'] = m.toolCalls.map((tc) => ({ id: tc.id, type: 'function', function: { name: tc.name, arguments: tc.arguments } }));
+    }
+    // 思考模式 + tools 时，历史 assistant 必须回传 reasoning_content（旧消息回空串）
+    if (includeReasoning) wire['reasoning_content'] = m.reasoning ?? '';
+    return wire;
   }
   if (m.role === 'tool') return { role: 'tool', tool_call_id: m.toolCallId ?? '', content: m.content };
   return { role: m.role, content: m.content };
@@ -215,7 +225,7 @@ export function createLlmClient(opts: LlmClientOptions): LlmClient {
     const url = cfg.apiBase.replace(/\/+$/, '') + '/chat/completions';
     const body: Record<string, unknown> = {
       model: cfg.model,
-      messages: call.messages.map(toWireMessage),
+      messages: call.messages.map((m) => toWireMessage(m, !cfg.thinkingDisabled)),
       temperature: call.temperature ?? cfg.temperature,
       max_tokens: call.maxTokens ?? cfg.maxTokens,
       stream: false,
@@ -302,6 +312,7 @@ export function createLlmClient(opts: LlmClientOptions): LlmClient {
       model: pickString(root, 'model') ?? cfg.model,
       usage,
       finishReason: pickString(choice, 'finish_reason'),
+      ...(pickString(msgRec, 'reasoning_content') === undefined ? {} : { reasoning: pickString(msgRec, 'reasoning_content') }),
       ...(toolCalls.length > 0 ? { toolCalls } : {}),
     };
   }

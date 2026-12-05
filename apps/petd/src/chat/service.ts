@@ -125,6 +125,31 @@ export interface ChatSendResult {
   speech: SpeechResult | null;
 }
 
+/** 她主动开口（不是回复用户）时的输入 */
+export interface ChatProactiveInput {
+  /** 为什么想说话：idle / manual / automation / mood…（只用于日志与事件） */
+  reason?: string;
+  /** 这次想聊的方向（只影响这一轮，不写进历史） */
+  instruction?: string;
+  /** 指定会话；不传就用最近一个会话，没有就新建 */
+  sessionId?: string;
+  signal?: AbortSignal;
+  /** 本次是否把回复读出来（不传 = 取 config.voice.autoSpeak） */
+  speak?: boolean;
+  /** 测试/内部调用可覆盖 */
+  maxTokens?: number;
+  temperature?: number;
+}
+
+export interface ChatProactiveResult {
+  session: SessionMeta;
+  /** 这一轮只说出去的话（作为 assistant 消息落库） */
+  assistantMessage: StoredMessage;
+  reply: LlmReply;
+  tools: ChatToolActivity[];
+  speech: SpeechResult | null;
+}
+
 export class ChatService {
   private readonly store: ChatStore;
   private readonly llm: ChatServiceOptions['llm'];
@@ -245,7 +270,7 @@ export class ChatService {
     const fresh = this.store.get(meta.id) ?? meta;
     const active = history.slice(fresh.contextStart ?? 0);
     const messages: LlmMessage[] = [{ role: 'system', content: note ? systemPrompt + '\n\n' + note : systemPrompt }];
-    for (const m of this.pickHistory(active)) messages.push({ role: m.role, content: m.content });
+    for (const m of this.pickHistory(active)) messages.push({ role: m.role, content: m.content, ...(m.reasoning === undefined ? {} : { reasoning: m.reasoning }) });
     messages.push({ role: 'user', content: promptText });
 
     const toolbox = this.chat.maxToolRounds > 0 && this.toolbox ? this.toolbox() : null;
@@ -278,7 +303,7 @@ export class ChatService {
           break;
         }
         if (round >= this.chat.maxToolRounds) break; // 轮数用完了，不再继续调工具
-        messages.push({ role: 'assistant', content: r.text, toolCalls: r.toolCalls });
+        messages.push({ role: 'assistant', content: r.text, toolCalls: r.toolCalls, ...(r.reasoning === undefined ? {} : { reasoning: r.reasoning }) });
         for (const call of r.toolCalls) {
           const res = await toolbox!.execute(call, {
             ...(input.signal === undefined ? {} : { signal: input.signal }),
@@ -322,7 +347,12 @@ export class ChatService {
       },
     };
 
-    const assistantMessage: StoredMessage = { role: 'assistant', content: mergedReply.text, ts: this.now() };
+    const assistantMessage: StoredMessage = {
+      role: 'assistant',
+      content: mergedReply.text,
+      ts: this.now(),
+      ...(mergedReply.reasoning === undefined ? {} : { reasoning: mergedReply.reasoning }),
+    };
     const updated = this.store.append(meta.id, [userMessage, assistantMessage]);
     if (!updated) throw new PetdError('E_NOT_FOUND', `会话不存在：${meta.id}`);
 
@@ -376,6 +406,174 @@ export class ChatService {
       speech: speech === null ? 'none' : speech.engine,
     });
     return { session: finalMeta, userMessage, assistantMessage, reply: mergedReply, tools, attachments, handoff, speech };
+  }
+
+  /** 最近一次会话活动时间（毫秒时间戳）；没有任何会话返回 0 */
+  lastActivityAt(): number {
+    let latest = 0;
+    for (const meta of this.listSessions()) {
+      const at = Date.parse(meta.updatedAt);
+      if (Number.isFinite(at) && at > latest) latest = at;
+    }
+    return latest;
+  }
+
+  /** 她主动开口的提示词（单独一条 system，不写进历史） */
+  private proactiveInstruction(input: ChatProactiveInput): string {
+    const lines = [
+      '现在不是主人在跟你说话，而是你自己想主动找主人聊两句。',
+      '用你自己的口吻说一两句：可以分享你刚才在做什么、注意到什么、或关心一下他；也可以轻轻抛个话题。',
+      '要求：不要复述这条指令；不要长篇大论（80 字以内）；不要每句都问问题；不要假装主人刚说了什么。',
+    ];
+    if (input.reason) lines.push(`这次开口的理由：${input.reason}`);
+    if (input.instruction) lines.push(`这次可以聊的方向：${input.instruction}`);
+    return lines.join('\n');
+  }
+
+  /**
+   * 主动开口：不保存「用户消息」，只把她说的话作为 assistant 消息落库。
+   * 这样历史里不会出现主人没说过的要求，同时前端能像普通回复一样展示。
+   */
+  async proactive(input: ChatProactiveInput = {}): Promise<ChatProactiveResult> {
+    if (this.pauseGate?.paused) {
+      const status = this.pauseGate.status();
+      throw new PetdError('E_UNAVAILABLE', `运行已暂停：${status.reason ?? '用户暂停了运行'}（先继续再开口）`);
+    }
+    if (input.sessionId) {
+      const existing = this.store.get(input.sessionId);
+      if (!existing) throw new PetdError('E_NOT_FOUND', `会话不存在：${input.sessionId}`);
+    }
+    const existing = input.sessionId ? this.store.get(input.sessionId) : null;
+    const latest = existing ?? this.listSessions()[0] ?? null;
+    const meta = latest ?? this.createSession('她主动找你');
+    const createdNew = latest === null;
+    const session = this.store.get(meta.id);
+    const history = session?.messages ?? [];
+    const active = history.slice(session?.contextStart ?? 0);
+    const systemPrompt = this.composeSystemPrompt();
+    const messages: LlmMessage[] = [{ role: 'system', content: systemPrompt }];
+    for (const m of this.pickHistory(active)) messages.push({ role: m.role, content: m.content, ...(m.reasoning === undefined ? {} : { reasoning: m.reasoning }) });
+    messages.push({ role: 'system', content: this.proactiveInstruction(input) });
+
+    const toolbox = this.chat.maxToolRounds > 0 && this.toolbox ? this.toolbox() : null;
+    const toolDefs = toolbox ? toolbox.definitions() : undefined;
+    const tools: ChatToolActivity[] = [];
+    let reply: LlmReply | null = null;
+    let promptTokens = 0;
+    let completionTokens = 0;
+    let totalTokens = 0;
+    try {
+      for (let round = 0; round <= this.chat.maxToolRounds; round += 1) {
+        if (this.pauseGate?.paused) {
+          const status = this.pauseGate.status();
+          throw new PetdError('E_UNAVAILABLE', `运行已暂停：${status.reason ?? '用户暂停了运行'}`);
+        }
+        const r = await this.llm.complete({
+          messages,
+          ...(toolDefs === undefined ? {} : { tools: toolDefs }),
+          ...(input.signal === undefined ? {} : { signal: input.signal }),
+          ...(input.maxTokens === undefined ? {} : { maxTokens: input.maxTokens }),
+          ...(input.temperature === undefined ? {} : { temperature: input.temperature }),
+        });
+        promptTokens += r.usage.promptTokens ?? 0;
+        completionTokens += r.usage.completionTokens ?? 0;
+        totalTokens += r.usage.totalTokens ?? 0;
+        if (!r.toolCalls || r.toolCalls.length === 0) {
+          reply = r;
+          break;
+        }
+        if (round >= this.chat.maxToolRounds) break;
+        messages.push({ role: 'assistant', content: r.text, toolCalls: r.toolCalls, ...(r.reasoning === undefined ? {} : { reasoning: r.reasoning }) });
+        for (const call of r.toolCalls) {
+          const res = await toolbox!.execute(call, {
+            ...(input.signal === undefined ? {} : { signal: input.signal }),
+            sessionId: meta.id,
+          });
+          const activity: ChatToolActivity = { round: round + 1, name: call.name, args: call.arguments, ok: res.ok, text: res.text };
+          tools.push(activity);
+          this.publish('chat.tool', {
+            sessionId: meta.id,
+            round: activity.round,
+            name: activity.name,
+            ok: activity.ok,
+            args: call.arguments.slice(0, 300),
+            preview: res.text.slice(0, 800),
+          });
+          messages.push({ role: 'tool', content: res.text, toolCallId: call.id });
+        }
+      }
+    } catch (e) {
+      this.cua?.onTurnEnded();
+      this.publish('chat.failed', { sessionId: meta.id, code: (e as { code?: string }).code ?? 'E_INTERNAL', message: (e as Error).message });
+      throw e;
+    }
+    if (!reply || !reply.text.trim()) {
+      this.cua?.onTurnEnded();
+      // 没说出话：如果这次新建的会话还是空的，就别留个空壳
+      if (createdNew && (this.store.get(meta.id)?.messageCount ?? 0) === 0) this.store.remove(meta.id);
+      // 主动开口没说出话不算失败（可能只是没想好），只记日志、不发事件
+      this.logger?.info('主动开口被模型跳过（没有文本）', { sessionId: meta.id, reason: input.reason });
+      throw new PetdError('E_LLM_EMPTY', '这次没想好要说什么（模型没有给出文本）');
+    }
+    const usage: LlmReply['usage'] = {
+      ...(reply.usage.promptTokens === undefined && promptTokens === 0 ? {} : { promptTokens: promptTokens || reply.usage.promptTokens }),
+      ...(reply.usage.completionTokens === undefined && completionTokens === 0 ? {} : { completionTokens: completionTokens || reply.usage.completionTokens }),
+      ...(reply.usage.totalTokens === undefined && totalTokens === 0 ? {} : { totalTokens: totalTokens || reply.usage.totalTokens }),
+    };
+    const mergedReply: LlmReply = { ...reply, usage };
+    const assistantMessage: StoredMessage = {
+      role: 'assistant',
+      content: mergedReply.text,
+      ts: this.now(),
+      ...(mergedReply.reasoning === undefined ? {} : { reasoning: mergedReply.reasoning }),
+    };
+    const updated = this.store.append(meta.id, [assistantMessage]);
+    if (!updated) throw new PetdError('E_NOT_FOUND', `会话不存在：${meta.id}`);
+    const withTokens = this.store.update(meta.id, { lastPromptTokens: mergedReply.usage.promptTokens ?? this.estimatePromptTokens(messages) });
+    const finalMeta = withTokens ?? updated;
+
+    this.publish('chat.proactive', {
+      sessionId: finalMeta.id,
+      message: assistantMessage,
+      reason: input.reason ?? 'manual',
+      usage: mergedReply.usage,
+      model: mergedReply.model,
+    });
+    this.publish('chat.assistant_message', { sessionId: finalMeta.id, message: assistantMessage, usage: mergedReply.usage, model: mergedReply.model });
+    this.publish('session.updated', {
+      sessionId: finalMeta.id,
+      title: finalMeta.title,
+      messageCount: finalMeta.messageCount,
+      updatedAt: finalMeta.updatedAt,
+    });
+
+    if (this.onTurnComplete) {
+      try {
+        await this.onTurnComplete({ sessionId: meta.id, userText: '', assistantText: assistantMessage.content });
+      } catch (e) {
+        this.logger?.warn('主动开口后的钩子失败（不影响这次说话）', { sessionId: meta.id, error: (e as Error).message });
+      }
+    }
+
+    let speech: SpeechResult | null = null;
+    const shouldSpeak = input.speak ?? this.autoSpeak;
+    if (shouldSpeak && this.voice) {
+      try {
+        speech = await this.voice.speak(assistantMessage.content);
+      } catch (e) {
+        this.logger?.warn('主动开口的语音合成失败（不影响说话）', { sessionId: meta.id, error: (e as Error).message });
+      }
+    }
+    this.cua?.onTurnEnded();
+    this.logger?.info('她主动开口了', {
+      sessionId: finalMeta.id,
+      reason: input.reason ?? 'manual',
+      promptTokens: mergedReply.usage.promptTokens,
+      completionTokens: mergedReply.usage.completionTokens,
+      replyChars: assistantMessage.content.length,
+      toolCalls: tools.length,
+    });
+    return { session: finalMeta, assistantMessage, reply: mergedReply, tools, speech };
   }
 
   /** 系统提示词 = 人格 + 记忆前缀（调用方拼好） + 当前情绪行为指导 + 技能/插件段 */

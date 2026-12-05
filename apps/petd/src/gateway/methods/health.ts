@@ -151,6 +151,13 @@ export function registerHealth(reg: MethodRegistry, deps: HealthDeps): void {
           maxRunsKept: Type.Integer(),
           runTimeoutMs: Type.Integer(),
         }),
+        initiative: Type.Object({
+          enabled: Type.Boolean(),
+          minIdleMinutes: Type.Number(),
+          minGapMinutes: Type.Number(),
+          maxPerHour: Type.Integer(),
+          quietHours: Type.Object({ enabled: Type.Boolean(), start: Type.String(), end: Type.String() }),
+        }),
         skills: Type.Object({
           enabled: Type.Boolean(),
           dir: Type.String(),
@@ -265,6 +272,7 @@ export function registerHealth(reg: MethodRegistry, deps: HealthDeps): void {
         mood: { ...cfg.mood },
         reminders: { ...cfg.reminders },
         automation: { ...cfg.automation },
+        initiative: { ...cfg.initiative, quietHours: { ...cfg.initiative.quietHours } },
         skills: { ...cfg.skills },
         plugins: { ...cfg.plugins },
         cua: {

@@ -29,6 +29,7 @@
   - 静默活动：`presence.status` / `presence.list` / `presence.run_once`（大部分时间自己安静待着；按间隔/夜间安静/用户闲置/每日上限挑小动作，只发 `presence.activity` 事件，不聊天不朗读）
   - 自我迭代审计：`agent.scope`（AI 能写哪些文件）/ `agent.audit.list` / `agent.audit.get`（动态文件的变更流水与 diff）/ `agent.rollback`（人按记录把某个 `.agent.*` 文件回滚到变更前；AI 没有对应工具）
   - 游戏助手：`game.status` / `game.look` / `game.find` / `game.template` / `game.click`（通过预习助手桥做 MAA 抓帧 + PaddleOCR/模板识别 + 后台点击；`game.click` 默认 dry-run 只给计划，`config.game.allowClick=true` 且传 `real:true` 才真点；聊天里对应 `game_look` / `game_find` / `game_click`）
+- 主动聊天：`initiative.status` / `initiative.speak`（她会在你安静一会儿后自己开口，走独立节奏：闲置门槛/最小间隔/每小时上限/夜间安静；聊天里无对应工具，纯她自己发起）
   - DSH 双向桥：`dsh.status` / `dsh.observe` / `dsh.start` / `dsh.stop` / `dsh.prompt` / `dsh.ask` / `dsh.approval.answer`（读方向：只读尾读桌面 GUI 的 v4 会话日志，归纳空闲/思考中/working，不花 token；写方向：node spawn 桌面自带的 Electron 起私有 SDK JSON-RPC runtime，`dsh.ask` 等这一回合结束拿回答；审批默认拒绝，`dsh.approvalPolicy='ask'` 才广播 `dsh.approval` 问人；事件 `dsh.status` / `dsh.activity` / `dsh.event` / `dsh.approval` / `dsh.approval.resolved`）
   - 学习闭环：`learning.status` / `learning.list` / `learning.get` / `learning.propose`（AI 只能提案，不生效）/ `learning.approve` / `learning.reject` / `learning.rollback`（提案→人批准或灰度→进提示词/转正技能→可回滚；事件 `learning.proposed` / `learning.approved` / `learning.rejected` / `learning.rolledback`）
   - 落盘：`config.json`、`secrets.json`（0600，只存密钥）、`SOUL.md`（人格内核，只人改）、`SOUL.agent.md`（人格外圈，AI 自演化区）、`persona-state.json`（版本/锁/历史）、`sessions/<id>.jsonl` + `sessions/index.json`、`workspace/`（工作区记忆，本身是 Git 仓库；`workspace/blobs/` 存附件、Git 忽略）、`skills/<技能名>/SKILL.md`（工作区技能）、`skills/staging/<id>.agent.md`（AI 技能候选）、`proposals/<id>.agent.md`（其它学习候选）、`learning/<name>.agent.json`（已批准/灰度学习结果）、`state/learning.json`（学习状态与灰度记录）、`plugins/<id>/{plugin.json,prompt.md,skills/}`（声明式插件）、`voice-cache/`（TTS 音频按内容 hash 缓存，可随时删）、`asr/`（whisper 模型与 VAD 模型、临时 WAV；模型很大，可放别处用 `asr.modelDir` 指过去）、`state/mood.json`（情绪状态与最近 100 条变化历史）、`state/reminders.json`（提醒列表与已响记录）、`state/automations.json`（自主任务与运行记录）、`state/plugins.json`（插件启停状态）、`state/hooks.json`（审批门规则）、`state/presence.json`（静默活动记录与今日计数）、`state/agent-audit.jsonl`（动态文件变更审计，只追加、可轮转）、`dsh-workspace/`（DSH 桥私有 runtime 的工作目录，`dsh.cwd` 可改）、`token.json`（0600）、`gateway.json`（运行中端口，退出删除）、`petd.log`（JSONL + 轮转）
@@ -195,6 +196,13 @@
     "maxPending": 20,
     "promptMaxChars": 2000
   },
+  "initiative": {
+    "enabled": false,
+    "minIdleMinutes": 10,
+    "minGapMinutes": 15,
+    "maxPerHour": 4,
+    "quietHours": { "enabled": true, "start": "23:00", "end": "07:00" }
+  },
   "memory": {
     "inject": {
       "enabled": true,
@@ -236,7 +244,7 @@
 - `memory.distill.promoteExperiences`：经验候选够格时是否自动提名成 learning 学习提案（默认开；只提名，人批准才生效）。
 - `memory.distill.promoteWeight` / `promoteHits`：提名门槛——权重至少多少（1–10，默认 4）、出现过至少几次（默认 2）。
 
-- `thinkingDisabled`：V4.1-Flash 默认开思考会拖慢首字且按输出价计费，默认显式关掉。
+- `thinkingDisabled`：V4.1-Flash 默认开思考会拖慢首字且按输出价计费，petd 默认显式关掉（回复 1–2s）；关掉 `thinkingDisabled`（= 开思考）后回复更慢更贵，但「想的更多」；petd 已支持把历史消息里的 `reasoning_content` 原样回传，开思考也能多轮聊。
 - `chat.maxToolRounds`：一轮聊天里最多允许几轮「模型调工具 → 结果回灌」（0 = 关闭记忆工具）。
 - `chat.maxToolWrites`：一轮聊天里最多几次写操作（写/追加/编辑/删除/移动都算），防止它一时上头把记忆写乱。
 - `chat.toolResultChars`：单个工具结果回给模型的字符上限，超了截断并提示分段读。
@@ -278,6 +286,11 @@
 - `automation.maxJobs`：最多同时存在多少个任务（1–100，默认 10）。
 - `automation.maxRunsKept`：运行记录保留最近多少条（1–1000，默认 100）。
 - `automation.runTimeoutMs`：单个任务跑一轮的超时（默认 180000 = 3 分钟，超时中止并记 failed）。
+- `initiative.enabled`：主动聊天总开关（**默认 false**：开着它就会自己找话跟你聊，会真花 token）。
+- `initiative.minIdleMinutes`：你至少安静多少分钟它才可能主动开口（1–240，默认 10）。
+- `initiative.minGapMinutes`：两次主动开口之间至少隔多久（1–240，默认 15）。
+- `initiative.maxPerHour`：一小时内最多主动开口几次（1–60，默认 4，防刷屏）。
+- `initiative.quietHours`：夜间安静时段（默认 23:00–07:00 不主动说话；支持跨午夜）。
 - `skills.enabled`：技能总开关（关掉后 `skill.create/update/delete` 返回 `E_UNAVAILABLE`，`skill.list/get` 仍可读，聊天提示词里也不带技能清单）。
 - `skills.dir`：工作区技能目录（相对 `home` 或绝对路径，默认 `skills`）；每个技能一个子目录，里面放 `SKILL.md`。
 - `skills.promptMaxChars`：系统提示词里技能区的字符上限（500–20000，默认 4000）：清单按预算截断，`always: true` 的技能正文优先占位。
@@ -537,6 +550,17 @@ AI 会自我演化的时代先定好边界：**代码、配置、密钥永远不
 - **回滚内容写哪**：`rollback` 把记录里的 `before` 原样写回文件（不是 git checkout）；`persona.rollback` 走的是人格快照（内核 + 清外圈），两者互补。
 - **确认方式**：`node apps/petd/scripts/self-iterate-smoke.mjs`（不花 token：外部写外圈→persona 合并→用户改同名小节→自动审计→列表/详情→回滚→外圈恢复→重启后审计还在→优雅退出；34 项）。
 
+## 主动聊天（initiative.*）
+
+不再只是「你说一句她才回一句」：她会自己找话跟你说（`initiative.enabled` 默认 false，开了才主动）。
+
+- **触发条件**（每次检查按顺序）：开关开 → 没暂停 → 不在夜间安静时段 → 这一小时没超次数 → 距上次开口够久 → 你真的安静够久（`chat` 会话最后活动时间 + CUA 闲置时长取大者）。任何一条不满足就跳过，只记 `status`。
+- **说什么**：不是随机模板——走一次真模型调用，system 指令是「你自己想主动找主人聊两句…80 字以内…不要复述指令」，她可以顺带用记忆/工作区工具查一下再开口；结果作为 **assistant 消息**追加到最近会话（不伪造一条用户消息），前端按普通 `chat.assistant_message` 展示，像她突然冒出来说话。
+- **事件**：`initiative.spoke {reason, sessionId, text, usage}`、`chat.proactive {sessionId, message, reason, usage, model}`，同时照常广播 `chat.assistant_message` / `session.updated`。
+- **方法**：`initiative.status`（running/间隔/闲置门槛/每小时上限/夜间段/上次开口/这一小时次数/counters）、`initiative.speak {reason?}`（手动让她现在说一句，绕过间隔与闲置门槛，但夜间安静、暂停、每小时上限仍然拦）。
+- **省钱**：一轮主动开口 ≈ 一次小对话（几千 prompt token + 几十 completion token）；默认关闭，想开再开，`maxPerHour` 与 `minGapMinutes` 兜底。
+- **默认配置**：`{enabled:false, minIdleMinutes:10, minGapMinutes:15, maxPerHour:4, quietHours:{enabled:true,start:'23:00',end:'07:00'}}`。
+
 ## DSH 双向桥（dsh.*）
 
 把桌宠和 DeepSeek Harness（DSH）接起来，两个方向：
@@ -669,7 +693,7 @@ ws.on('message', (m) => {
 
 ```bat
 cd packages/protocol && node --test "dist/**/*.test.js"   :: 10/10
-cd apps/petd && node --test "dist/**/*.test.js"          :: 431/431（网关/聊天/工具循环/交接/人格+SOUL分层/记忆/蒸馏注入/附件/语音/ASR/情绪/提醒/自动化/技能/插件/CUA/暂停/审批门+智能风险评审/静默活动/自我迭代写盘守卫+审计/按文件回滚/DSH 桥（协议/运行时/观察/方法/审批）/学习闭环（服务/网关/工具/提示词）/记忆并发与按版本恢复/自动蒸馏（会话→摘要/日记/事实/经验合并）/经验提名（阈值/去重/失败不中断）/插件技能接入（ASCII 目录规则/启停即时可见）/ask_dsh 编程委派/游戏助手（服务/方法/工具/真桥 e2e 演练））
+cd apps/petd && node --test "dist/**/*.test.js"          :: 459/459（网关/聊天/工具循环/交接/人格+SOUL分层/记忆/蒸馏注入/附件/语音/ASR/情绪/提醒/自动化/技能/插件/CUA/暂停/审批门+智能风险评审/静默活动/自我迭代写盘守卫+审计/按文件回滚/DSH 桥（协议/运行时/观察/方法/审批）/学习闭环（服务/网关/工具/提示词）/记忆并发与按版本恢复/自动蒸馏（会话→摘要/日记/事实/经验合并）/经验提名（阈值/去重/失败不中断）/插件技能接入（ASCII 目录规则/启停即时可见）/ask_dsh 编程委派/游戏助手（服务/方法/工具/真桥 e2e 演练）/主动聊天（主动开口/门槛/冷却/夜间/暂停/只落 assistant））
 cd apps/petd && node scripts/smoke.mjs                   :: 网关端到端冒烟
 cd apps/petd && node scripts/chat-smoke.mjs --home D:\x  :: 聊天端到端（真 LLM，保留 home 便于检查 SOUL.md/sessions）
 cd apps/petd && node scripts/persona-smoke.mjs --home D:\x :: 人格端到端（真 LLM 一次 evolve，保留 home 便于检查 SOUL.md/persona-state.json）

@@ -103,7 +103,7 @@ node apps/petd/dist/index.js --home "$env:TEMP\petd-ui-dev" --echo
 
 ### 已上线方法（`health.status` 会返回实时清单，UI 请动态读，别硬编码）
 
-目前共 130 个方法：`health.*` / `config.get` / `session.*` / `chat.*`（含 `chat.handoff`）/ `persona.*` / `memory.*` / `blob.*` / `voice.*` / `asr.*` / `mood.*` / `reminder.*` / `automation.*` / `skill.*` / `plugin.*` / `cua.*` / `run.*` / `hooks.*` / `approval.*` / `presence.*` / `agent.*` / `dsh.*` / `learning.*` / `game.*`。下表只列早期骨架里最常用的几条，完整清单以 `health.status.methods` 为准。
+目前共 132 个方法：`health.*` / `config.get` / `session.*` / `chat.*`（含 `chat.handoff`）/ `persona.*` / `memory.*` / `blob.*` / `voice.*` / `asr.*` / `mood.*` / `reminder.*` / `automation.*` / `skill.*` / `plugin.*` / `cua.*` / `run.*` / `hooks.*` / `approval.*` / `presence.*` / `agent.*` / `dsh.*` / `learning.*` / `game.*` / `initiative.*`。下表只列早期骨架里最常用的几条，完整清单以 `health.status.methods` 为准。
 
 | 方法 | 参数 | 结果要点 |
 |---|---|---|
@@ -121,7 +121,7 @@ node apps/petd/dist/index.js --home "$env:TEMP\petd-ui-dev" --echo
 
 ### 事件（目前有这些，data 形状见 chat/service.ts）
 
-`session.updated`、`session.deleted`、`chat.user_message`、`chat.assistant_message`、`chat.failed`、`chat.tool`、`chat.handoff`、`persona.changed`、`memory.changed`、`memory.distilled`、`voice.speech`、`asr.download`、`asr.transcribed`、`asr.segment`、`asr.wake`、`mood.changed`、`reminder.created`、`reminder.due`、`reminder.snoozed`、`reminder.cancelled`、`reminder.skipped`、`automation.job.created`、`automation.job.updated`、`automation.job.deleted`、`automation.run.started`、`automation.run.succeeded`、`automation.run.failed`、`automation.run.cancelled`、`automation.skipped`、`plugin.changed`、`cua.permission`、`run.paused`、`run.resumed`、`approval.requested`、`approval.resolved`、`hooks.assessed`、`hooks.blocked`、`hooks.changed`、`presence.activity`、`agent.rollback`、`dsh.status`、`dsh.activity`、`dsh.event`、`dsh.approval`、`dsh.approval.resolved`、`learning.proposed`、`learning.approved`、`learning.rejected`、`learning.rolledback`。
+`session.updated`、`session.deleted`、`chat.user_message`、`chat.assistant_message`、`chat.failed`、`chat.tool`、`chat.handoff`、`chat.proactive`、`persona.changed`、`memory.changed`、`memory.distilled`、`voice.speech`、`asr.download`、`asr.transcribed`、`asr.segment`、`asr.wake`、`mood.changed`、`reminder.created`、`reminder.due`、`reminder.snoozed`、`reminder.cancelled`、`reminder.skipped`、`automation.job.created`、`automation.job.updated`、`automation.job.deleted`、`automation.run.started`、`automation.run.succeeded`、`automation.run.failed`、`automation.run.cancelled`、`automation.skipped`、`plugin.changed`、`cua.permission`、`run.paused`、`run.resumed`、`approval.requested`、`approval.resolved`、`hooks.assessed`、`hooks.blocked`、`hooks.changed`、`presence.activity`、`initiative.spoke`、`agent.rollback`、`dsh.status`、`dsh.activity`、`dsh.event`、`dsh.approval`、`dsh.approval.resolved`、`learning.proposed`、`learning.approved`、`learning.rejected`、`learning.rolledback`。
 对未知事件忽略即可（Lead 会持续加）。
 
 ### 错误码
@@ -446,6 +446,21 @@ AI 想学什么，只能写成**候选提案**；主人批准/灰度后才进提
 6. **失败处理**：`E_UNAVAILABLE`（没开/找不到预习助手）→ 卡片里给「检查助手目录」说明；`E_INTERNAL`（超时/桥没输出）→ 显示 `lastError` 与重试按钮；OCR 明显是网页内容时提示「游戏可能被挡住，先用 CUA 聚焦游戏窗口」。
 7. **不硬编码**：方法清单以 `health.status.methods` 为准；返回字段以后端为准（只增字段，未知忽略）；截图路径不要缓存到前端持久化存储。
 8. **验收**：设置里开 `game.enabled` → 卡片显示桥就绪 → 「看一眼」出截图与 OCR → `game.find` 显示命中坐标 → 「试算」返回计划 → 打开 `allowClick`（二次确认）后真点一次主人指定的坐标（主人自己点确认）→ 关闭 `allowClick` 后真点被拒并提示原因；关掉 `game.enabled` 后 `game.*` 全部显示未开启。
+
+## 8.19 M18：主动聊天 UI 规格（petd 后端已就绪）
+
+她会自己找话跟你说（`config.initiative.enabled` 默认 false）。UI 的职责是**让她开口时不像 bug**，以及给主人一个「现在说一句」的开关；不要做成一个话痨机器人控制台。
+
+- 方法：`initiative.status`（`{enabled, running, tickMs, minIdleMinutes, minGapMinutes, maxPerHour, quietHours, idleMs, quietMs, lastSpokeAt, spokeLastHour, lastReason, lastError, counters{ticks,spoken,skipped}}`）、`initiative.speak {reason?}`（write，手工让她现在说一句；夜间安静/暂停/每小时上限仍会拦）。
+- 事件：`initiative.spoke {reason, sessionId, text, usage}`（她开口了）、`chat.proactive {sessionId, message, reason, usage, model}`；同时**照常**发 `chat.assistant_message` 与 `session.updated`——所以普通聊天界面自然能显示，UI 不必须为它写第二套消息渲染。
+- 配置：`config.get.initiative {enabled, minIdleMinutes, minGapMinutes, maxPerHour, quietHours{enabled,start,end}}`。
+
+1. **主动消息展示（必做）**：`chat.assistant_message` 到达且 sessionId 是当前会话时，按普通消息插入；如果是别的会话（她主动开了新会话「她主动找你」），在会话列表顶部给未读提示，点进去能看到。**不要**为主动消息弹系统通知或强切会话。
+2. **宠物气泡（必做，可选动画）**：`initiative.spoke`/`chat.proactive` 到达时，让立绘在屏幕上冒一句话气泡（3–6 秒自动消失），**不要**朗读（除非用户开了 `voice.autoSpeak`）。
+3. **状态与手动触发（必做，轻量）**：设置页「主动聊天」一行——开/关状态、上次开口时间、近 1 小时次数、下次最早可能时间（可由 status 的 quietMs/间隔推算，算不出就不显示）；「现在说一句」按钮调 `initiative.speak`，结果按普通回复展示。
+4. **设置说明**：把四个门槛用人话写清楚（闲置多久、两次间隔、每小时上限、夜间安静），提醒「开着会花 token」。
+5. **不要做**：不要给聊天/AI 提供打开/关闭主动聊天的工具或方法入口；不要伪造 `chat.user_message`；不要把 `initiative.speak` 当成定时器疯狂调用（按钮单次、连点要防抖）。
+6. **验收**：开 `initiative.enabled`（或直接调 `initiative.speak`）→ 气泡出现、当前会话多一条她的话；关掉后 `initiative.status.running=false` 且不再自己开口；夜间安静时段点按钮返回被拦的说明。
 
 ## 9. 测试策略（省 token）
 
