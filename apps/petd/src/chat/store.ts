@@ -19,6 +19,11 @@ export interface StoredMessage {
   content: string;
   /** ISO 时间 */
   ts: string;
+  /**
+   * assistant 的思考内容（reasoning_content）。
+   * 只用于「开思考模式时把历史原样回传」，界面上不展示。
+   */
+  reasoning?: string;
 }
 
 export interface SessionMeta {
@@ -183,7 +188,13 @@ export class ChatStore {
         continue;
       }
       if (isObject(v) && isRole(v['role']) && typeof v['content'] === 'string') {
-        messages.push({ role: v['role'], content: v['content'], ts: typeof v['ts'] === 'string' ? v['ts'] : '' });
+        const reasoning = typeof v['reasoning'] === 'string' && v['reasoning'] ? v['reasoning'] : undefined;
+        messages.push({
+          role: v['role'],
+          content: v['content'],
+          ts: typeof v['ts'] === 'string' ? v['ts'] : '',
+          ...(reasoning === undefined ? {} : { reasoning }),
+        });
       }
     }
     return { ...meta, messages };

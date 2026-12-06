@@ -146,6 +146,34 @@ export interface PetdConfig {
     /** 单次任务运行超时（毫秒） */
     runTimeoutMs: number;
   };
+  initiative: {
+    /** 主动聊天总开关：开启后她会自己找话题开口（花 token） */
+    enabled: boolean;
+    /** 主人至少安静多少分钟后才考虑主动开口 */
+    minIdleMinutes: number;
+    /** 两次主动开口至少间隔多少分钟 */
+    minGapMinutes: number;
+    /** 每小时最多主动开口几次 */
+    maxPerHour: number;
+    /** 夜间安静时段（本地时间），这段时间不主动开口 */
+    quietHours: { enabled: boolean; start: string; end: string };
+  };
+  autonomy: {
+    /** 自主活动总开关：开启后她在空闲时自己找一件小事做（花 token） */
+    enabled: boolean;
+    /** 多久巡检一次（分钟） */
+    intervalMinutes: number;
+    /** 主人至少安静多少分钟后才行动 */
+    minIdleMinutes: number;
+    /** 每小时最多自主行动几次 */
+    maxPerHour: number;
+    /** 每天最多自主行动几次 */
+    maxPerDay: number;
+    /** 每天自主行动的 token 预算（prompt+completion） */
+    tokenBudgetPerDay: number;
+    /** 夜间安静时段，这段时间不自主行动 */
+    quietHours: { enabled: boolean; start: string; end: string };
+  };
   skills: {
     /** 技能总开关：关闭后不扫描、不注入提示词（skill.* 读方法仍可用） */
     enabled: boolean;
@@ -425,6 +453,24 @@ export const DEFAULT_CONFIG: PetdConfig = {
     maxJobs: 10,
     maxRunsKept: 100,
     runTimeoutMs: 180_000,
+  },
+  initiative: {
+    // 默认关闭：主动开口会花 token，也要用户接受被打扰
+    enabled: false,
+    minIdleMinutes: 10,
+    minGapMinutes: 15,
+    maxPerHour: 4,
+    quietHours: { enabled: true, start: '23:00', end: '07:00' },
+  },
+  autonomy: {
+    // 默认关闭：自己找事做会花 token，也动她的工作区文件
+    enabled: false,
+    intervalMinutes: 20,
+    minIdleMinutes: 10,
+    maxPerHour: 3,
+    maxPerDay: 20,
+    tokenBudgetPerDay: 200_000,
+    quietHours: { enabled: true, start: '23:00', end: '07:00' },
   },
   skills: {
     enabled: true,
@@ -792,6 +838,70 @@ export function normalizeConfig(raw: unknown): { config: PetdConfig; warnings: s
       if (typeof rt === 'number' && Number.isInteger(rt) && rt >= 5_000 && rt <= 900_000) out.automation.runTimeoutMs = rt;
       else if (rt !== undefined) warnings.push('automation.runTimeoutMs 非法，回默认 180000');
     } else warnings.push('automation 段必须是对象，回默认');
+  }
+  const initiativeRaw = raw['initiative'];
+  if (initiativeRaw !== undefined) {
+    if (isObject(initiativeRaw)) {
+      const ie = initiativeRaw['enabled'];
+      if (typeof ie === 'boolean') out.initiative.enabled = ie;
+      else if (ie !== undefined) warnings.push('initiative.enabled 非法，回默认 false');
+      const mi = initiativeRaw['minIdleMinutes'];
+      if (typeof mi === 'number' && Number.isFinite(mi) && mi >= 1 && mi <= 240) out.initiative.minIdleMinutes = mi;
+      else if (mi !== undefined) warnings.push('initiative.minIdleMinutes 非法，回默认 10');
+      const mg = initiativeRaw['minGapMinutes'];
+      if (typeof mg === 'number' && Number.isFinite(mg) && mg >= 1 && mg <= 240) out.initiative.minGapMinutes = mg;
+      else if (mg !== undefined) warnings.push('initiative.minGapMinutes 非法，回默认 15');
+      const mph = initiativeRaw['maxPerHour'];
+      if (typeof mph === 'number' && Number.isInteger(mph) && mph >= 1 && mph <= 60) out.initiative.maxPerHour = mph;
+      else if (mph !== undefined) warnings.push('initiative.maxPerHour 非法，回默认 4');
+      const qh = initiativeRaw['quietHours'];
+      if (isObject(qh)) {
+        const qe = qh['enabled'];
+        if (typeof qe === 'boolean') out.initiative.quietHours.enabled = qe;
+        else if (qe !== undefined) warnings.push('initiative.quietHours.enabled 非法，回默认 true');
+        const qs = qh['start'];
+        if (typeof qs === 'string' && /^\d{1,2}:\d{2}$/.test(qs)) out.initiative.quietHours.start = qs;
+        else if (qs !== undefined) warnings.push('initiative.quietHours.start 非法，回默认 23:00');
+        const qend = qh['end'];
+        if (typeof qend === 'string' && /^\d{1,2}:\d{2}$/.test(qend)) out.initiative.quietHours.end = qend;
+        else if (qend !== undefined) warnings.push('initiative.quietHours.end 非法，回默认 07:00');
+      } else if (qh !== undefined) warnings.push('initiative.quietHours 段必须是对象，回默认');
+    } else warnings.push('initiative 段必须是对象，回默认');
+  }
+  const autonomyRaw = raw['autonomy'];
+  if (autonomyRaw !== undefined) {
+    if (isObject(autonomyRaw)) {
+      const ae = autonomyRaw['enabled'];
+      if (typeof ae === 'boolean') out.autonomy.enabled = ae;
+      else if (ae !== undefined) warnings.push('autonomy.enabled 非法，回默认 false');
+      const ai = autonomyRaw['intervalMinutes'];
+      if (typeof ai === 'number' && Number.isFinite(ai) && ai >= 1 && ai <= 720) out.autonomy.intervalMinutes = ai;
+      else if (ai !== undefined) warnings.push('autonomy.intervalMinutes 非法，回默认 20');
+      const ami = autonomyRaw['minIdleMinutes'];
+      if (typeof ami === 'number' && Number.isFinite(ami) && ami >= 1 && ami <= 240) out.autonomy.minIdleMinutes = ami;
+      else if (ami !== undefined) warnings.push('autonomy.minIdleMinutes 非法，回默认 10');
+      const amph = autonomyRaw['maxPerHour'];
+      if (typeof amph === 'number' && Number.isInteger(amph) && amph >= 1 && amph <= 60) out.autonomy.maxPerHour = amph;
+      else if (amph !== undefined) warnings.push('autonomy.maxPerHour 非法，回默认 3');
+      const ampd = autonomyRaw['maxPerDay'];
+      if (typeof ampd === 'number' && Number.isInteger(ampd) && ampd >= 1 && ampd <= 500) out.autonomy.maxPerDay = ampd;
+      else if (ampd !== undefined) warnings.push('autonomy.maxPerDay 非法，回默认 20');
+      const tb = autonomyRaw['tokenBudgetPerDay'];
+      if (typeof tb === 'number' && Number.isInteger(tb) && tb >= 0 && tb <= 10_000_000) out.autonomy.tokenBudgetPerDay = tb;
+      else if (tb !== undefined) warnings.push('autonomy.tokenBudgetPerDay 非法，回默认 200000');
+      const aqh = autonomyRaw['quietHours'];
+      if (isObject(aqh)) {
+        const qe = aqh['enabled'];
+        if (typeof qe === 'boolean') out.autonomy.quietHours.enabled = qe;
+        else if (qe !== undefined) warnings.push('autonomy.quietHours.enabled 非法，回默认 true');
+        const qs = aqh['start'];
+        if (typeof qs === 'string' && /^\d{1,2}:\d{2}$/.test(qs)) out.autonomy.quietHours.start = qs;
+        else if (qs !== undefined) warnings.push('autonomy.quietHours.start 非法，回默认 23:00');
+        const qend = aqh['end'];
+        if (typeof qend === 'string' && /^\d{1,2}:\d{2}$/.test(qend)) out.autonomy.quietHours.end = qend;
+        else if (qend !== undefined) warnings.push('autonomy.quietHours.end 非法，回默认 07:00');
+      } else if (aqh !== undefined) warnings.push('autonomy.quietHours 段必须是对象，回默认');
+    } else warnings.push('autonomy 段必须是对象，回默认');
   }
   const skillsRaw = raw['skills'];
   if (skillsRaw !== undefined) {
