@@ -103,7 +103,7 @@ node apps/petd/dist/index.js --home "$env:TEMP\petd-ui-dev" --echo
 
 ### 已上线方法（`health.status` 会返回实时清单，UI 请动态读，别硬编码）
 
-目前共 132 个方法：`health.*` / `config.get` / `session.*` / `chat.*`（含 `chat.handoff`）/ `persona.*` / `memory.*` / `blob.*` / `voice.*` / `asr.*` / `mood.*` / `reminder.*` / `automation.*` / `skill.*` / `plugin.*` / `cua.*` / `run.*` / `hooks.*` / `approval.*` / `presence.*` / `agent.*` / `dsh.*` / `learning.*` / `game.*` / `initiative.*`。下表只列早期骨架里最常用的几条，完整清单以 `health.status.methods` 为准。
+目前共 135 个方法：`health.*` / `config.get` / `session.*` / `chat.*`（含 `chat.handoff`）/ `persona.*` / `memory.*` / `blob.*` / `voice.*` / `asr.*` / `mood.*` / `reminder.*` / `automation.*` / `skill.*` / `plugin.*` / `cua.*` / `run.*` / `hooks.*` / `approval.*` / `presence.*` / `agent.*` / `dsh.*` / `learning.*` / `game.*` / `initiative.*` / `autonomy.*`。下表只列早期骨架里最常用的几条，完整清单以 `health.status.methods` 为准。
 
 | 方法 | 参数 | 结果要点 |
 |---|---|---|
@@ -121,7 +121,7 @@ node apps/petd/dist/index.js --home "$env:TEMP\petd-ui-dev" --echo
 
 ### 事件（目前有这些，data 形状见 chat/service.ts）
 
-`session.updated`、`session.deleted`、`chat.user_message`、`chat.assistant_message`、`chat.failed`、`chat.tool`、`chat.handoff`、`chat.proactive`、`persona.changed`、`memory.changed`、`memory.distilled`、`voice.speech`、`asr.download`、`asr.transcribed`、`asr.segment`、`asr.wake`、`mood.changed`、`reminder.created`、`reminder.due`、`reminder.snoozed`、`reminder.cancelled`、`reminder.skipped`、`automation.job.created`、`automation.job.updated`、`automation.job.deleted`、`automation.run.started`、`automation.run.succeeded`、`automation.run.failed`、`automation.run.cancelled`、`automation.skipped`、`plugin.changed`、`cua.permission`、`run.paused`、`run.resumed`、`approval.requested`、`approval.resolved`、`hooks.assessed`、`hooks.blocked`、`hooks.changed`、`presence.activity`、`initiative.spoke`、`agent.rollback`、`dsh.status`、`dsh.activity`、`dsh.event`、`dsh.approval`、`dsh.approval.resolved`、`learning.proposed`、`learning.approved`、`learning.rejected`、`learning.rolledback`。
+`session.updated`、`session.deleted`、`chat.user_message`、`chat.assistant_message`、`chat.failed`、`chat.tool`、`chat.handoff`、`chat.proactive`、`persona.changed`、`memory.changed`、`memory.distilled`、`voice.speech`、`asr.download`、`asr.transcribed`、`asr.segment`、`asr.wake`、`mood.changed`、`reminder.created`、`reminder.due`、`reminder.snoozed`、`reminder.cancelled`、`reminder.skipped`、`automation.job.created`、`automation.job.updated`、`automation.job.deleted`、`automation.run.started`、`automation.run.succeeded`、`automation.run.failed`、`automation.run.cancelled`、`automation.skipped`、`plugin.changed`、`cua.permission`、`run.paused`、`run.resumed`、`approval.requested`、`approval.resolved`、`hooks.assessed`、`hooks.blocked`、`hooks.changed`、`presence.activity`、`initiative.spoke`、`autonomy.action`、`agent.rollback`、`dsh.status`、`dsh.activity`、`dsh.event`、`dsh.approval`、`dsh.approval.resolved`、`learning.proposed`、`learning.approved`、`learning.rejected`、`learning.rolledback`。
 对未知事件忽略即可（Lead 会持续加）。
 
 ### 错误码
@@ -461,6 +461,21 @@ AI 想学什么，只能写成**候选提案**；主人批准/灰度后才进提
 4. **设置说明**：把四个门槛用人话写清楚（闲置多久、两次间隔、每小时上限、夜间安静），提醒「开着会花 token」。
 5. **不要做**：不要给聊天/AI 提供打开/关闭主动聊天的工具或方法入口；不要伪造 `chat.user_message`；不要把 `initiative.speak` 当成定时器疯狂调用（按钮单次、连点要防抖）。
 6. **验收**：开 `initiative.enabled`（或直接调 `initiative.speak`）→ 气泡出现、当前会话多一条她的话；关掉后 `initiative.status.running=false` 且不再自己开口；夜间安静时段点按钮返回被拦的说明。
+
+## 8.20 M19：自主活动 UI 规格（petd 后端已就绪）
+
+她会自己找事做（`config.autonomy.enabled` 默认 false）。UI 的职责是**让主人知道她刚才自己干了什么**，并给一个手动触发；不要做成任务管理器，也不要给聊天/AI 开关它的入口。
+
+- 方法：`autonomy.status`（`{enabled, running, tickMs, intervalMinutes, minIdleMinutes, maxPerHour, maxPerDay, tokenBudgetPerDay, quietHours, idleMs, quietMs, lastRunAt, today{count,tokens}, lastSummary, lastError, counters{ticks,actions,skipped}}`）、`autonomy.journal {limit?}`（最近动作，新→旧）、`autonomy.run {reason?}`（write，手动让她现在做一件；总开关/暂停/夜间安静/上限/预算会拦）。
+- 事件：`autonomy.action {reason, sessionId, summary, tokens, toolCalls, today}`。
+- 配置：`config.get.autonomy`。
+- 交互（必做）：
+  1. **状态卡（必做）**：一行「自主活动」——开关状态、今天做了几次/花了多少 token、下次最早可能时间（由 interval/lastRunAt 推算，算不出就不显示）、上次摘要（截断显示）。
+  2. **流水列表（必做）**：`autonomy.journal` 列出最近 10–20 条：时间、摘要（可展开全文）、token、成功/失败；失败的给一句原因。
+  3. **手动触发（必做，轻量）**：按钮「现在自己找点事做」→ `autonomy.run`，调用期间转圈、返回后刷新流水；被拦时把 `E_UNAVAILABLE` 的人话原因显示出来。
+  4. **门槛说明（必做）**：设置页用一句话解释四道门槛（安静多久、间隔、每小时/每天次数、每日 token 预算），并提示「这会花 token」。
+- **不要做**：不要给聊天/AI 提供开关自主活动的工具；不要自动打开开关；不要在失败时重试轰炸；不要伪造 `chat.user_message`。
+- **验收**：开 `autonomy.enabled`（或直接 `autonomy.run`）→ 状态卡今日次数+1、流水多一条、事件到达；关掉后 `running=false` 且不再自己动；夜间安静/超预算时手动触发返回被拦的说明。
 
 ## 9. 测试策略（省 token）
 

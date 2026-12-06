@@ -30,6 +30,7 @@
   - 自我迭代审计：`agent.scope`（AI 能写哪些文件）/ `agent.audit.list` / `agent.audit.get`（动态文件的变更流水与 diff）/ `agent.rollback`（人按记录把某个 `.agent.*` 文件回滚到变更前；AI 没有对应工具）
   - 游戏助手：`game.status` / `game.look` / `game.find` / `game.template` / `game.click`（通过预习助手桥做 MAA 抓帧 + PaddleOCR/模板识别 + 后台点击；`game.click` 默认 dry-run 只给计划，`config.game.allowClick=true` 且传 `real:true` 才真点；聊天里对应 `game_look` / `game_find` / `game_click`）
 - 主动聊天：`initiative.status` / `initiative.speak`（她会在你安静一会儿后自己开口，走独立节奏：闲置门槛/最小间隔/每小时上限/夜间安静；聊天里无对应工具，纯她自己发起）
+- 自主活动：`autonomy.status` / `autonomy.journal` / `autonomy.run`（她安静久了会自己找一件小事做：整理 memory/、写日记、看屏只读、给自己定小计划；有每小时/每日次数上限、每日 token 预算、夜间安静，动作流水在 `state/autonomy.json`）
   - DSH 双向桥：`dsh.status` / `dsh.observe` / `dsh.start` / `dsh.stop` / `dsh.prompt` / `dsh.ask` / `dsh.approval.answer`（读方向：只读尾读桌面 GUI 的 v4 会话日志，归纳空闲/思考中/working，不花 token；写方向：node spawn 桌面自带的 Electron 起私有 SDK JSON-RPC runtime，`dsh.ask` 等这一回合结束拿回答；审批默认拒绝，`dsh.approvalPolicy='ask'` 才广播 `dsh.approval` 问人；事件 `dsh.status` / `dsh.activity` / `dsh.event` / `dsh.approval` / `dsh.approval.resolved`）
   - 学习闭环：`learning.status` / `learning.list` / `learning.get` / `learning.propose`（AI 只能提案，不生效）/ `learning.approve` / `learning.reject` / `learning.rollback`（提案→人批准或灰度→进提示词/转正技能→可回滚；事件 `learning.proposed` / `learning.approved` / `learning.rejected` / `learning.rolledback`）
   - 落盘：`config.json`、`secrets.json`（0600，只存密钥）、`SOUL.md`（人格内核，只人改）、`SOUL.agent.md`（人格外圈，AI 自演化区）、`persona-state.json`（版本/锁/历史）、`sessions/<id>.jsonl` + `sessions/index.json`、`workspace/`（工作区记忆，本身是 Git 仓库；`workspace/blobs/` 存附件、Git 忽略）、`skills/<技能名>/SKILL.md`（工作区技能）、`skills/staging/<id>.agent.md`（AI 技能候选）、`proposals/<id>.agent.md`（其它学习候选）、`learning/<name>.agent.json`（已批准/灰度学习结果）、`state/learning.json`（学习状态与灰度记录）、`plugins/<id>/{plugin.json,prompt.md,skills/}`（声明式插件）、`voice-cache/`（TTS 音频按内容 hash 缓存，可随时删）、`asr/`（whisper 模型与 VAD 模型、临时 WAV；模型很大，可放别处用 `asr.modelDir` 指过去）、`state/mood.json`（情绪状态与最近 100 条变化历史）、`state/reminders.json`（提醒列表与已响记录）、`state/automations.json`（自主任务与运行记录）、`state/plugins.json`（插件启停状态）、`state/hooks.json`（审批门规则）、`state/presence.json`（静默活动记录与今日计数）、`state/agent-audit.jsonl`（动态文件变更审计，只追加、可轮转）、`dsh-workspace/`（DSH 桥私有 runtime 的工作目录，`dsh.cwd` 可改）、`token.json`（0600）、`gateway.json`（运行中端口，退出删除）、`petd.log`（JSONL + 轮转）
@@ -203,6 +204,15 @@
     "maxPerHour": 4,
     "quietHours": { "enabled": true, "start": "23:00", "end": "07:00" }
   },
+  "autonomy": {
+    "enabled": false,
+    "intervalMinutes": 20,
+    "minIdleMinutes": 10,
+    "maxPerHour": 3,
+    "maxPerDay": 20,
+    "tokenBudgetPerDay": 200000,
+    "quietHours": { "enabled": true, "start": "23:00", "end": "07:00" }
+  },
   "memory": {
     "inject": {
       "enabled": true,
@@ -291,6 +301,13 @@
 - `initiative.minGapMinutes`：两次主动开口之间至少隔多久（1–240，默认 15）。
 - `initiative.maxPerHour`：一小时内最多主动开口几次（1–60，默认 4，防刷屏）。
 - `initiative.quietHours`：夜间安静时段（默认 23:00–07:00 不主动说话；支持跨午夜）。
+- `autonomy.enabled`：自主活动总开关（**默认 false**：开着它就会自己找事做，会真花 token、也会动工作区文件）。
+- `autonomy.intervalMinutes`：两次自主行动至少隔多少分钟（1–720，默认 20）。
+- `autonomy.minIdleMinutes`：你至少安静多少分钟后她才开始自己找事（1–240，默认 10）。
+- `autonomy.maxPerHour`：一小时内最多自主行动几次（1–60，默认 3）。
+- `autonomy.maxPerDay`：一天最多自主行动几次（1–500，默认 20）。
+- `autonomy.tokenBudgetPerDay`：一天自主行动的 token 预算（默认 200000，0 = 不限；用完就停，不花超）。
+- `autonomy.quietHours`：夜间安静时段（默认 23:00–07:00 不自主行动；支持跨午夜）。
 - `skills.enabled`：技能总开关（关掉后 `skill.create/update/delete` 返回 `E_UNAVAILABLE`，`skill.list/get` 仍可读，聊天提示词里也不带技能清单）。
 - `skills.dir`：工作区技能目录（相对 `home` 或绝对路径，默认 `skills`）；每个技能一个子目录，里面放 `SKILL.md`。
 - `skills.promptMaxChars`：系统提示词里技能区的字符上限（500–20000，默认 4000）：清单按预算截断，`always: true` 的技能正文优先占位。
@@ -561,6 +578,16 @@ AI 会自我演化的时代先定好边界：**代码、配置、密钥永远不
 - **省钱**：一轮主动开口 ≈ 一次小对话（几千 prompt token + 几十 completion token）；默认关闭，想开再开，`maxPerHour` 与 `minGapMinutes` 兜底。
 - **默认配置**：`{enabled:false, minIdleMinutes:10, minGapMinutes:15, maxPerHour:4, quietHours:{enabled:true,start:'23:00',end:'07:00'}}`。
 
+## 自主活动（autonomy.*）
+
+主动聊天只负责「开口」，自主活动负责「自己找事做」：安静够了以后，她会花一次模型调用，自己挑并执行一件小事（整理记忆/写日记/看屏只读/给自己定小目标/留一句话），做完留一条摘要。默认关闭（`config.autonomy.enabled=false`），因为会花 token 也会动工作区文件。
+
+- **什么时候动**：`autonomy.enabled` + 没暂停 + 不在夜间安静 + 主人安静满 `minIdleMinutes` + 距上次行动不少于 `intervalMinutes` + 这一小时次数 < `maxPerHour` + 今天次数 < `maxPerDay` + 今天 token 用量 < `tokenBudgetPerDay`。任一不满足就跳过，不花 token。
+- **做什么**：每次只做一件小事，提示词里给了候选（整理工作区/记忆、回顾日记待办、看游戏窗口只读、写 memory 事实或日记、给主人留一句话），也允许她想到别的轻活。明确禁止：改代码、删文件、装插件、花游戏资源、真点游戏、访问外网。
+- **留痕**：动作摘要/token/会话 ID 记在 `home/state/autonomy.json`（最近 100 条）；`autonomy.journal {limit?}` 可查；事件 `autonomy.action {reason, sessionId, summary, tokens, toolCalls, today}`。
+- **方法**：`autonomy.status`（开关/间隔/今日次数与 token/上次摘要/计数器）、`autonomy.journal {limit?}`、`autonomy.run {reason?}`（手动让她现在做一件，绕过空闲与间隔，但总开关/暂停/夜间安静/每日上限/预算仍会拦，被拦抛 `E_UNAVAILABLE` 说明原因）。
+- **省钱**：默认 `tokenBudgetPerDay=200000`；一次自主行动通常几千到几万 token（上下文长），不想花就设 `enabled=false` 或调小 `maxPerDay`。
+
 ## DSH 双向桥（dsh.*）
 
 把桌宠和 DeepSeek Harness（DSH）接起来，两个方向：
@@ -693,7 +720,7 @@ ws.on('message', (m) => {
 
 ```bat
 cd packages/protocol && node --test "dist/**/*.test.js"   :: 10/10
-cd apps/petd && node --test "dist/**/*.test.js"          :: 459/459（网关/聊天/工具循环/交接/人格+SOUL分层/记忆/蒸馏注入/附件/语音/ASR/情绪/提醒/自动化/技能/插件/CUA/暂停/审批门+智能风险评审/静默活动/自我迭代写盘守卫+审计/按文件回滚/DSH 桥（协议/运行时/观察/方法/审批）/学习闭环（服务/网关/工具/提示词）/记忆并发与按版本恢复/自动蒸馏（会话→摘要/日记/事实/经验合并）/经验提名（阈值/去重/失败不中断）/插件技能接入（ASCII 目录规则/启停即时可见）/ask_dsh 编程委派/游戏助手（服务/方法/工具/真桥 e2e 演练）/主动聊天（主动开口/门槛/冷却/夜间/暂停/只落 assistant））
+cd apps/petd && node --test "dist/**/*.test.js"          :: 464/464（网关/聊天/工具循环/交接/人格+SOUL分层/记忆/蒸馏注入/附件/语音/ASR/情绪/提醒/自动化/技能/插件/CUA/暂停/审批门+智能风险评审/静默活动/自我迭代写盘守卫+审计/按文件回滚/DSH 桥（协议/运行时/观察/方法/审批）/学习闭环（服务/网关/工具/提示词）/记忆并发与按版本恢复/自动蒸馏（会话→摘要/日记/事实/经验合并）/经验提名（阈值/去重/失败不中断）/插件技能接入（ASCII 目录规则/启停即时可见）/ask_dsh 编程委派/游戏助手（服务/方法/工具/真桥 e2e 演练）/主动聊天（主动开口/门槛/冷却/夜间/暂停/只落 assistant）/自主活动（服务：门槛/预算/流水/落盘；网关方法））
 cd apps/petd && node scripts/smoke.mjs                   :: 网关端到端冒烟
 cd apps/petd && node scripts/chat-smoke.mjs --home D:\x  :: 聊天端到端（真 LLM，保留 home 便于检查 SOUL.md/sessions）
 cd apps/petd && node scripts/persona-smoke.mjs --home D:\x :: 人格端到端（真 LLM 一次 evolve，保留 home 便于检查 SOUL.md/persona-state.json）
