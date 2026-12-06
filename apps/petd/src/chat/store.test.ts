@@ -94,3 +94,20 @@ test('index.json 不存在时从空开始（不炸）', () => {
   assert.equal(store.list().length, 0);
   assert.equal(store.get('s-missing-000000'), null);
 });
+
+test('会话 kind：自动化/自主活动被标记并持久化，聊天会话不写 kind', () => {
+  const dir = tmpDir();
+  const a = new ChatStore({ dir });
+  const chat = a.create('主对话');
+  const auto = a.create('自动化 · 自述', 'automation');
+  const self = a.create('她自己的时间', 'autonomy');
+  assert.equal(chat.kind, undefined);
+  assert.equal(auto.kind, 'automation');
+  assert.equal(self.kind, 'autonomy');
+
+  const b = new ChatStore({ dir });
+  const list = b.list();
+  assert.equal(list.find((s) => s.id === auto.id)?.kind, 'automation');
+  assert.equal(list.find((s) => s.id === self.id)?.kind, 'autonomy');
+  assert.equal(list.find((s) => s.id === chat.id)?.kind, undefined);
+});

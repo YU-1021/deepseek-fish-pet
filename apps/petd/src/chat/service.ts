@@ -21,7 +21,7 @@ import {
   renderSummaryHandoffNote,
 } from './handoff.js';
 import { clampTitle, DEFAULT_TITLE } from './store.js';
-import type { ChatStore, Session, SessionMeta, StoredMessage } from './store.js';
+import type { ChatStore, Session, SessionKind, SessionMeta, StoredMessage } from './store.js';
 import type { MemoryToolbox } from './tools.js';
 import type { SpeechResult, VoiceService } from '../voice/service.js';
 
@@ -131,7 +131,7 @@ export interface ChatProactiveInput {
   reason?: string;
   /** 这次想聊的方向（只影响这一轮，不写进历史） */
   instruction?: string;
-  /** 指定会话；不传就用最近一个会话，没有就新建 */
+  /** 指定会话；不传就落到主会话（前端只有一份对话） */
   sessionId?: string;
   signal?: AbortSignal;
   /** 本次是否把回复读出来（不传 = 取 config.voice.autoSpeak） */
@@ -199,10 +199,29 @@ export class ChatService {
     return this.store.list();
   }
 
-  createSession(title?: string): SessionMeta {
-    const meta = this.store.create(title);
+  createSession(title?: string, kind?: SessionKind): SessionMeta {
+    const meta = this.store.create(title, kind);
     this.publish('session.updated', { sessionId: meta.id, title: meta.title, messageCount: 0, updatedAt: meta.updatedAt });
     return meta;
+  }
+
+  /**
+   * 主会话：前端只展示这一份对话。
+   * 优先「和小鱼」；否则把最近聊过、且有消息的普通 chat 会话接过来（升级前的历史会话可以被接续）；
+   * 自动化/自主活动会话（kind 标记，或旧数据里明显是任务标题的）永远不当主会话。
+   * 都没有才新建「和小鱼」。
+   */
+  mainSession(): SessionMeta {
+    const sessions = this.store.list();
+    const named = sessions.find((s) => (s.kind ?? 'chat') === 'chat' && s.title === '和小鱼');
+    if (named) return named;
+    const isTaskTitle = (title: string) => /^(自动化 · |她主动找你|她自己的时间)/.test(title);
+    const chats = sessions
+      .filter((s) => (s.kind ?? 'chat') === 'chat' && !isTaskTitle(s.title) && s.messageCount > 0)
+      .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0));
+    const first = chats[0];
+    if (first) return first;
+    return this.createSession('和小鱼');
   }
 
   getSession(id: string): Session {
@@ -244,7 +263,8 @@ export class ChatService {
       if (!session) throw new PetdError('E_NOT_FOUND', `会话不存在：${input.sessionId}`);
       meta = session;
     } else {
-      meta = this.createSession(clampTitle(text));
+      // 前端只有一份对话：不传 sessionId 时落到主会话，不再新建一堆
+      meta = this.mainSession();
     }
 
     const history = this.store.get(meta.id)?.messages ?? [];
@@ -440,13 +460,12 @@ export class ChatService {
       throw new PetdError('E_UNAVAILABLE', `运行已暂停：${status.reason ?? '用户暂停了运行'}（先继续再开口）`);
     }
     if (input.sessionId) {
-      const existing = this.store.get(input.sessionId);
-      if (!existing) throw new PetdError('E_NOT_FOUND', `会话不存在：${input.sessionId}`);
+      const given = this.store.get(input.sessionId);
+      if (!given) throw new PetdError('E_NOT_FOUND', `会话不存在：${input.sessionId}`);
     }
     const existing = input.sessionId ? this.store.get(input.sessionId) : null;
-    const latest = existing ?? this.listSessions()[0] ?? null;
-    const meta = latest ?? this.createSession('她主动找你');
-    const createdNew = latest === null;
+    // 没有指定会话时也落到主会话：她主动说的话要出现在同一份对话里
+    const meta = existing ?? this.mainSession();
     const session = this.store.get(meta.id);
     const history = session?.messages ?? [];
     const active = history.slice(session?.contextStart ?? 0);
@@ -509,8 +528,6 @@ export class ChatService {
     }
     if (!reply || !reply.text.trim()) {
       this.cua?.onTurnEnded();
-      // 没说出话：如果这次新建的会话还是空的，就别留个空壳
-      if (createdNew && (this.store.get(meta.id)?.messageCount ?? 0) === 0) this.store.remove(meta.id);
       // 主动开口没说出话不算失败（可能只是没想好），只记日志、不发事件
       this.logger?.info('主动开口被模型跳过（没有文本）', { sessionId: meta.id, reason: input.reason });
       throw new PetdError('E_LLM_EMPTY', '这次没想好要说什么（模型没有给出文本）');

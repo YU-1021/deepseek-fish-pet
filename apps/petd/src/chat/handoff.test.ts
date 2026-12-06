@@ -196,7 +196,9 @@ test('手动交接：压缩到剩 2 条；消息太少报 E_BAD_PARAMS', async (
   assert.ok(act.file.startsWith('handoffs/'));
   assert.equal(h.store.get(first.session.id)?.contextStart, 2);
 
-  const fresh = await h.service.send({ text: '只有一个来回' });
+  // 单独建一个小会话，避免落到主会话后历史凑够 4 条
+  const small = h.service.createSession('小对话');
+  const fresh = await h.service.send({ sessionId: small.id, text: '只有一个来回' });
   await assert.rejects(() => h.service.handoff(fresh.session.id), { code: 'E_BAD_PARAMS' } as unknown as Error);
 });
 

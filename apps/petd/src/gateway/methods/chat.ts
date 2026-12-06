@@ -18,6 +18,7 @@ const Message = Type.Object({
 const SessionMeta = Type.Object({
   id: Type.String(),
   title: Type.String(),
+  kind: Type.Optional(Type.Union([Type.Literal('chat'), Type.Literal('automation'), Type.Literal('autonomy')])),
   createdAt: Type.String(),
   updatedAt: Type.String(),
   messageCount: Type.Integer(),
@@ -108,6 +109,17 @@ export function registerChatMethods(reg: MethodRegistry, deps: ChatMethodDeps): 
 
   reg.register(
     {
+      name: 'session.main',
+      scope: 'read',
+      description: '取「主会话」（前端唯一展示的那份对话）；没有就新建「和小鱼」',
+      params: Type.Object({}),
+      result: Type.Object({ session: SessionMeta }),
+    },
+    () => ({ session: deps.chat.mainSession() })
+  );
+
+  reg.register(
+    {
       name: 'session.get',
       scope: 'read',
       description: '读取单个会话及全部消息',
@@ -160,7 +172,7 @@ export function registerChatMethods(reg: MethodRegistry, deps: ChatMethodDeps): 
     {
       name: 'chat.send',
       scope: 'write',
-      description: '发一条消息：自动建会话、带人格与历史调模型、持久化用户与回复、广播 chat.* 事件',
+      description: '发一条消息：不传 sessionId 时落到主会话、带人格与历史调模型、持久化用户与回复、广播 chat.* 事件',
       params: Type.Object({
         sessionId: Type.Optional(Type.String({ minLength: 1 })),
         text: Type.String({ minLength: 1, maxLength: 8000 }),

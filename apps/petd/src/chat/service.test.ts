@@ -55,7 +55,7 @@ function makeHarness(chatOverrides: Partial<typeof DEFAULT_CONFIG.chat> = {}, ex
   return { dir, store, llm, bus, service };
 }
 
-test('新会话：自动建会话、首条消息做标题、持久化两条、发事件', async () => {
+test('新会话：自动建主会话、持久化两条、发事件', async () => {
   const h = makeHarness();
   const seen: string[] = [];
   h.bus.on('chat.user_message', () => seen.push('user'));
@@ -63,7 +63,7 @@ test('新会话：自动建会话、首条消息做标题、持久化两条、�
   h.bus.on('session.updated', () => seen.push('updated'));
 
   const res = await h.service.send({ text: '  主人今天也要加油  ' });
-  assert.equal(res.session.title, '主人今天也要加油');
+  assert.equal(res.session.title, '和小鱼');
   assert.equal(res.session.messageCount, 2);
   assert.equal(res.userMessage.role, 'user');
   assert.equal(res.assistantMessage.content, '收到啦');
@@ -79,12 +79,12 @@ test('新会话：自动建会话、首条消息做标题、持久化两条、�
   assert.equal(h.llm.calls[0]?.[0]?.content, '你是大肥鱼');
 });
 
-test('第二轮带历史，标题不变', async () => {
+test('第二轮带历史，标题保持主会话名', async () => {
   const h = makeHarness();
   const first = await h.service.send({ text: '第一句' });
   const second = await h.service.send({ sessionId: first.session.id, text: '第二句' });
 
-  assert.equal(second.session.title, '第一句');
+  assert.equal(second.session.title, '和小鱼');
   assert.equal(second.session.messageCount, 4);
   const lastCall = h.llm.calls[1] ?? [];
   assert.equal(lastCall.length, 4); // system + user + assistant + user
@@ -159,4 +159,31 @@ test('onTurnComplete 抛错不影响回复，照常落库', async () => {
   const res = await h.service.send({ text: '你好呀' });
   assert.equal(res.assistantMessage.content, '收到啦');
   assert.equal(res.session.messageCount, 2);
+});
+
+test('主会话：不传 sessionId 的后续消息都落在同一份对话', async () => {
+  const h = makeHarness();
+  const a = await h.service.send({ text: '第一句' });
+  const b = await h.service.send({ text: '第二句' });
+  assert.equal(a.session.id, b.session.id);
+  assert.equal(b.session.messageCount, 4);
+  assert.equal(h.service.listSessions().length, 1);
+});
+
+test('自动化/自主活动会话不会被当成主会话', () => {
+  const h = makeHarness();
+  h.service.createSession('自动化 · 自述', 'automation');
+  h.service.createSession('她自己的时间', 'autonomy');
+  const main = h.service.mainSession();
+  assert.equal(main.kind ?? 'chat', 'chat');
+  assert.ok(!main.title.startsWith('自动化'));
+  assert.notEqual(main.title, '她自己的时间');
+});
+
+test('主动开口默认落在主会话，不新建会话', async () => {
+  const h = makeHarness();
+  const r = await h.service.send({ text: '在吗' });
+  const p = await h.service.proactive({ reason: 'idle' });
+  assert.equal(p.session.id, r.session.id);
+  assert.equal(h.service.listSessions().length, 1);
 });

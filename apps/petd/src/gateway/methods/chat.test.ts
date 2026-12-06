@@ -74,12 +74,26 @@ test('注册 session.* + chat.send + chat.handoff，参数校验生效', () => {
     'session.delete',
     'session.get',
     'session.list',
+    'session.main',
     'session.rename',
   ]);
   assert.ok(reg.validate('chat.send', { text: '' }), '空文本应校验失败');
   assert.equal(reg.validate('chat.send', { text: '你好' }), null);
   assert.ok(reg.validate('chat.handoff', {}), '缺 sessionId 应校验失败');
   assert.equal(reg.validate('chat.handoff', { sessionId: 's-1' }), null);
+});
+
+test('session.main 稳定返回主会话，chat.send 不传 sessionId 时复用它', async () => {
+  const { reg } = setup();
+  const a = (await call(reg, 'session.main', {})) as { session: { id: string; title: string } };
+  const b = (await call(reg, 'session.main', {})) as { session: { id: string } };
+  assert.equal(a.session.id, b.session.id);
+  assert.equal(a.session.title, '和小鱼');
+
+  await call(reg, 'chat.send', { text: '第一句' });
+  const c = (await call(reg, 'session.main', {})) as { session: { id: string; messageCount: number } };
+  assert.equal(c.session.id, a.session.id);
+  assert.equal(c.session.messageCount, 2);
 });
 
 test('chat.send 结果带 tools 与 handoff 字段；chat.handoff 可手动整理', async () => {

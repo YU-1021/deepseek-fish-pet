@@ -298,7 +298,7 @@ export class AutonomyService {
         /* 会话被删了就重建 */
       }
     }
-    const created = this.options.chat.createSession('她自己的时间');
+    const created = this.options.chat.createSession('她自己的时间', 'autonomy');
     this.state.sessionId = created.id;
     this.save();
     return created.id;
