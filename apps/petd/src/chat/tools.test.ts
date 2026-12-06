@@ -95,6 +95,19 @@ test('写配额：超过 maxWrites 后拒绝，且不再计入', async () => {
   assert.equal(box.writes, 2);
 });
 
+test('写配额：失败的操作不占配额，成功才计', async () => {
+  const service = tmpService();
+  const box = makeToolbox(service, 2);
+  // 两个失败的写操作
+  assert.equal((await box.execute(call('edit_file', { path: 'nope.md', old_string: 'a', new_string: 'b' }))).ok, false);
+  assert.equal((await box.execute(call('append_file', { path: '../escape.md', content: 'x' }))).ok, false);
+  assert.equal(box.writes, 0, '失败的写操作不占配额');
+  // 仍然能成功写两次
+  assert.equal((await box.execute(call('write_file', { path: 'a.md', content: '1' }))).ok, true);
+  assert.equal((await box.execute(call('write_file', { path: 'b.md', content: '2' }))).ok, true);
+  assert.equal(box.writes, 2);
+});
+
 test('常量文件 PARTNER.md：可读可写，但 delete / move 被拒绝（E_FORBIDDEN）', async () => {
   const service = tmpService();
   const box = makeToolbox(service);
@@ -297,7 +310,7 @@ test('propose_learning：模型能写学习提案（计入写配额，不直接�
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'petd-learn-tool-'));
   const learning = new LearningService({
     home,
-    config: () => ({ enabled: true, requireApproval: true, grayPercent: 10, grayDays: 3, maxPending: 20, promptMaxChars: 2000 }),
+    config: () => ({ enabled: true, requireApproval: true, autoApprove: false, grayPercent: 10, grayDays: 3, maxPending: 20, promptMaxChars: 2000 }),
   });
   learning.ensure();
   const box = new MemoryToolbox({ service, maxWrites: 3, maxResultChars: 4000, learning });
@@ -501,4 +514,62 @@ test('game_*：没配游戏助手时不暴露且调用报 E_UNAVAILABLE', async 
   assert.equal(res.ok, false);
   assert.match(res.text, /E_UNAVAILABLE/);
   assert.match(res.text, /游戏助手没开/);
+});
+
+test('review_learning：list 看待批、approve 自己批、reject 记录理由', async () => {
+  const service = tmpService();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'petd-review-tool-'));
+  const learning = new LearningService({
+    home,
+    config: () => ({ enabled: true, requireApproval: false, autoApprove: true, grayPercent: 10, grayDays: 3, maxPending: 20, promptMaxChars: 2000 }),
+  });
+  learning.ensure();
+  const first = learning.propose({ kind: 'skill', name: 'memory_check', content: '# 记忆体检\n\n列出重复主题。', reason: '有用' });
+  const box = new MemoryToolbox({ service, maxWrites: 5, maxResultChars: 4000, learning });
+  assert.equal(box.definitions().map((d) => d.function.name).includes('review_learning'), true);
+
+  const list = await box.execute(call('review_learning', { action: 'list' }));
+  assert.equal(list.ok, true);
+  assert.match(list.text, /待批候选（1 条）/);
+  assert.match(list.text, /memory_check/);
+  assert.equal(box.writes, 0, 'review_learning 的 list 不算写操作');
+
+  const approved = await box.execute(call('review_learning', { action: 'approve', id: first.id }));
+  assert.equal(approved.ok, true);
+  assert.match(approved.text, /已批准学习候选/);
+  assert.equal(learning.get(first.id).status, 'approved');
+  assert.equal(box.writes, 1, 'review_learning approve 算写操作');
+
+  const second = learning.propose({ kind: 'preference', name: 'nope', content: '太宽泛', reason: 'r' });
+  const rejected = await box.execute(call('review_learning', { action: 'reject', id: second.id, reason: '太宽泛' }));
+  assert.equal(rejected.ok, true);
+  assert.match(rejected.text, /已驳回/);
+  assert.equal(learning.get(second.id).status, 'rejected');
+  assert.equal(box.writes, 2);
+});
+
+test('install_plugin_draft：只在注入安装能力时暴露，调用返回安装摘要并计入写配额', async () => {
+  const service = tmpService();
+  const installed: string[] = [];
+  const box = new MemoryToolbox({
+    service,
+    maxWrites: 3,
+    maxResultChars: 4000,
+    installPluginDraft: (draftId) => {
+      installed.push(draftId);
+      return { id: draftId, name: '生词小教练', skills: 1 };
+    },
+  });
+  assert.equal(box.definitions().map((d) => d.function.name).includes('install_plugin_draft'), true);
+  const res = await box.execute(call('install_plugin_draft', { draftId: 'vocab-coach' }));
+  assert.equal(res.ok, true);
+  assert.match(res.text, /已安装并启用/);
+  assert.deepEqual(installed, ['vocab-coach']);
+  assert.equal(box.writes, 1);
+
+  const off = makeToolbox(service);
+  assert.equal(off.definitions().map((d) => d.function.name).includes('install_plugin_draft'), false);
+  const denied = await off.execute(call('install_plugin_draft', { draftId: 'x' }));
+  assert.equal(denied.ok, false);
+  assert.match(denied.text, /没有开放自装插件/);
 });

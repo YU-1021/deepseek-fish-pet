@@ -12,6 +12,8 @@ import type { MethodRegistry } from '../registry.js';
 export interface PluginMethodDeps {
   store: PluginStore;
   enabled: () => boolean;
+  /** 自评安装插件草稿（workspace/plugin-drafts/<id> → home/plugins/<id>）；不传 = 不开放 */
+  installDraft?: (draftId: string) => { id: string };
 }
 
 const PluginSchema = Type.Object({
@@ -96,6 +98,26 @@ export function registerPluginMethods(reg: MethodRegistry, deps: PluginMethodDep
       ensureEnabled(deps);
       const p = params as { id: string };
       return pluginOf(deps.store.disable(p.id));
+    }
+  );
+
+  reg.register(
+    {
+      name: 'plugin.install_draft',
+      scope: 'write',
+      description: '安装她自己在 workspace/plugin-drafts/ 起草的插件并启用（需要 config.plugins.allowSelfInstall=true）',
+      params: Type.Object({ draftId: Type.String({ minLength: 1, maxLength: 64 }) }),
+      result: PluginSchema,
+      idempotent: false,
+      dangerous: true,
+      timeoutMs: 30_000,
+    },
+    (params) => {
+      ensureEnabled(deps);
+      if (deps.installDraft === undefined) throw new PetdError('E_UNAVAILABLE', '没有接自装插件的能力');
+      const p = params as { draftId: string };
+      const installed = deps.installDraft(p.draftId);
+      return pluginOf(deps.store.get(installed.id));
     }
   );
 }

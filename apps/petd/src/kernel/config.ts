@@ -187,6 +187,8 @@ export interface PetdConfig {
     enabled: boolean;
     /** 插件目录（相对 home 或绝对路径） */
     dir: string;
+    /** 允许她自己评估后安装插件草稿（workspace/plugin-drafts → home/plugins）；默认 false */
+    allowSelfInstall: boolean;
   };
   cua: {
     /** 电脑操作（看屏幕/动键鼠）总开关：默认关闭，打开后才把工具给模型 */
@@ -322,6 +324,8 @@ export interface PetdConfig {
     enabled: boolean;
     /** 是否必须人工批准（true = 所有提案都等主人点批准；默认 true） */
     requireApproval: boolean;
+    /** 允许她自己评估并批准候选（主人放开后 AI 可 approve/reject）；默认 false */
+    autoApprove: boolean;
     /** 灰度百分比（0–100）：批准为灰度时，只有这么多比例的轮次会带上这条学习结果 */
     grayPercent: number;
     /** 灰度观察天数（到期后可一键回滚；观察期内一直带） */
@@ -480,6 +484,8 @@ export const DEFAULT_CONFIG: PetdConfig = {
   plugins: {
     enabled: true,
     dir: 'plugins',
+    // 默认关闭：只有主人明确放开后，她才能自己评估并安装插件草稿
+    allowSelfInstall: false,
   },
   cua: {
     // 默认关闭：看屏幕/动键鼠风险高，明确打开并确认权限档位后才把工具给模型
@@ -560,9 +566,11 @@ export const DEFAULT_CONFIG: PetdConfig = {
     gameHint: '明日方舟',
   },
   learning: {
-    // 学习闭环：AI 只能写候选（proposals / skills/staging / learning），批准与转正由主人来
+    // 学习闭环：AI 只能写候选（proposals / skills/staging / learning），批准与转正默认由主人来
     enabled: true,
     requireApproval: true,
+    // 默认关闭：只有主人明确放开后，她才能自己评估并批准候选
+    autoApprove: false,
     grayPercent: 10,
     grayDays: 3,
     maxPending: 20,
@@ -926,6 +934,9 @@ export function normalizeConfig(raw: unknown): { config: PetdConfig; warnings: s
       const pd = pluginsRaw['dir'];
       if (typeof pd === 'string' && pd.trim().length > 0 && pd.trim().length <= 200) out.plugins.dir = pd.trim().replace(/[\\/]+$/, '');
       else if (pd !== undefined) warnings.push('plugins.dir 非法，回默认 plugins');
+      const pas = pluginsRaw['allowSelfInstall'];
+      if (typeof pas === 'boolean') out.plugins.allowSelfInstall = pas;
+      else if (pas !== undefined) warnings.push('plugins.allowSelfInstall 非法，回默认 false');
     } else warnings.push('plugins 段必须是对象，回默认');
   }
   const cuaRaw = raw['cua'];
@@ -1148,6 +1159,9 @@ export function normalizeConfig(raw: unknown): { config: PetdConfig; warnings: s
       const lr = learningRaw['requireApproval'];
       if (typeof lr === 'boolean') out.learning.requireApproval = lr;
       else if (lr !== undefined) warnings.push('learning.requireApproval 非法，回默认 true');
+      const laa = learningRaw['autoApprove'];
+      if (typeof laa === 'boolean') out.learning.autoApprove = laa;
+      else if (laa !== undefined) warnings.push('learning.autoApprove 非法，回默认 false');
       const gp = learningRaw['grayPercent'];
       if (typeof gp === 'number' && Number.isInteger(gp) && gp >= 0 && gp <= 100) out.learning.grayPercent = gp;
       else if (gp !== undefined) warnings.push('learning.grayPercent 非法，回默认 10');

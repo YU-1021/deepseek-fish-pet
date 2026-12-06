@@ -15,6 +15,7 @@ import type { PetdConfig } from '../../kernel/config.js';
 const CONFIG: PetdConfig['learning'] = {
   enabled: true,
   requireApproval: true,
+  autoApprove: false,
   grayPercent: 10,
   grayDays: 3,
   maxPending: 20,

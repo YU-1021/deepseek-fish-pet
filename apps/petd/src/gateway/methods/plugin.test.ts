@@ -57,12 +57,13 @@ async function call(h: Harness, name: string, params: unknown): Promise<unknown>
   return m.handler(params, ctx());
 }
 
-test('注册 4 个 plugin.* 方法', () => {
+test('注册 5 个 plugin.* 方法', () => {
   const h = harness();
   assert.deepEqual(h.reg.names().filter((n) => n.startsWith('plugin.')), [
     'plugin.disable',
     'plugin.enable',
     'plugin.get',
+    'plugin.install_draft',
     'plugin.list',
   ]);
   for (const name of ['plugin.list', 'plugin.get']) {

@@ -14,7 +14,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { PROTOCOL_VERSION } from '@petd/protocol';
+import { PetdError, PROTOCOL_VERSION } from '@petd/protocol';
 import { EventBus } from './kernel/events.js';
 import { systemClock } from './kernel/clock.js';
 import { ensurePaths, resolvePaths } from './kernel/paths.js';
@@ -55,6 +55,7 @@ import { AutomationStore } from './automation/store.js';
 import { registerAutomationMethods } from './gateway/methods/automation.js';
 import { SkillStore } from './skills/store.js';
 import { PluginStore } from './plugins/store.js';
+import { installPluginDraft as installDraftFromWorkspace } from './plugins/install.js';
 import { registerSkillMethods } from './gateway/methods/skill.js';
 import { registerPluginMethods } from './gateway/methods/plugin.js';
 import { PauseGate } from './kernel/pause.js';
@@ -289,6 +290,26 @@ async function main(): Promise<void> {
     publish: (event, data) => publishEvent(event, data),
   });
   pluginStore.ensure();
+
+  // 自评安装插件草稿：主人放开 config.plugins.allowSelfInstall 后，她可以把自己起草的声明式插件装进来
+  // （只拷贝 plugin.json / prompt.md / skills，不执行脚本；清单与技能目录名都由 install.ts 校验并进审计）
+  const installPluginDraft = (draftId: string): { id: string; name: string; skills: number } => {
+    if (!config.plugins.allowSelfInstall) {
+      throw new PetdError('E_FORBIDDEN', '主人没放开自装插件（config.plugins.allowSelfInstall=false）');
+    }
+    const installed = installDraftFromWorkspace(draftId, {
+      home: paths.home,
+      workspace: memory.dir,
+      store: pluginStore,
+      logger: {
+        info: (message, extra) => logger.info(message, extra),
+        warn: (message, extra) => logger.warn(message, extra),
+      },
+      publish: (event, data) => publishEvent(event, data),
+      audit: agentAudit,
+    });
+    return { id: installed.id, name: installed.name, skills: installed.skills };
+  };
   const skillStore = new SkillStore({
     dir: skillsDir,
     promptMaxChars: config.skills.promptMaxChars,
@@ -512,6 +533,7 @@ async function main(): Promise<void> {
         ...(automation === undefined ? {} : { automation }),
         ...(config.skills.enabled ? { skills: skillStore } : {}),
         ...(config.learning.enabled ? { learning } : {}),
+        ...(config.plugins.allowSelfInstall ? { installPluginDraft } : {}),
         ...(config.dsh.enabled ? { dsh } : {}),
         ...(config.game.enabled ? { game } : {}),
         ...(cua.enabled ? { cua } : {}),
@@ -726,7 +748,7 @@ async function main(): Promise<void> {
     enabled: () => config.automation.enabled,
   });
   registerSkillMethods(registry, { store: skillStore, enabled: () => config.skills.enabled });
-  registerPluginMethods(registry, { store: pluginStore, enabled: () => config.plugins.enabled });
+  registerPluginMethods(registry, { store: pluginStore, enabled: () => config.plugins.enabled, installDraft: installPluginDraft });
   registerCuaMethods(registry, {
     cua,
     answerPermission: (id, accepted) => permissionBroker.answer(id, accepted),

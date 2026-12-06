@@ -13,6 +13,7 @@ type LearningConfig = PetdConfig['learning'];
 const BASE_CONFIG: LearningConfig = {
   enabled: true,
   requireApproval: true,
+  autoApprove: false,
   grayPercent: 10,
   grayDays: 3,
   maxPending: 20,
@@ -139,6 +140,25 @@ test('approve 状态不对：非 pending 报 E_CONFLICT', () => {
   svc.approve(item.id);
   assert.throws(() => svc.approve(item.id), (e: unknown) => e instanceof PetdError && e.code === 'E_CONFLICT');
   assert.throws(() => svc.get('nope'), (e: unknown) => e instanceof PetdError && e.code === 'E_NOT_FOUND');
+});
+
+test('自评批准：默认关闭，AI 不能自己批', () => {
+  const { svc } = makeService();
+  const item = svc.propose({ kind: 'preference', name: 'reply_style', content: '回答短一点。', reason: 'r' });
+  assert.throws(
+    () => svc.approve(item.id, { actor: 'agent' }),
+    (e: unknown) => e instanceof PetdError && e.code === 'E_FORBIDDEN'
+  );
+  assert.equal(svc.get(item.id).status, 'pending');
+});
+
+test('自评批准：autoApprove=true 时 AI 可以自己批，审计记 actor=agent', () => {
+  const { svc, home, audits } = makeService({ autoApprove: true });
+  const item = svc.propose({ kind: 'skill', name: 'memory_check', content: '# 记忆体检\n\n列出重复主题。', reason: '主人让我自己评估' });
+  const approved = svc.approve(item.id, { actor: 'agent' });
+  assert.equal(approved.status, 'approved');
+  assert.equal(fs.existsSync(path.join(home, 'skills', 'memory_check', 'SKILL.md')), true);
+  assert.equal(audits.some((a) => a.actor === 'agent' && a.path.includes('skills/memory_check/SKILL.md')), true);
 });
 
 test('reject：只改状态、文件保留', () => {
