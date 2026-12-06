@@ -41,103 +41,9 @@ function norm(x, y) {
   return [nx.toFixed(4), ny.toFixed(4)];
 }
 
-/* ★★★ D1：常驻 input.exe（省掉每次 spawn 的进程启动开销）★★★
-   实测：原来每个动作 spawnSync 一个新进程 —— ★49ms/次★（12 次移动 592ms）。
-   打游戏/连续操作要 5~10ms 才够用，所以必须常驻 ✓
-
-   ★架构上的一个关键判断★：
-     input.js 的返回值只表示"命令发出去了没有"✗ ——
-     真正的"做没做成"是由 safedrive 回读光标、截帧比对来验证的 ✓✓
-     （今天修的正是这个：以前 input.move() 返回 true 时光标可能差 551px ✗）
-   → 所以常驻模式下**只要把命令写进 stdin 就算发成功** ✓，
-     不需要等回复、不需要把 API 改成 async、不用动任何调用方 ✓
-   → 但回复里的 ERR 还是要收下来写日志 ✓（不然出错就彻底看不见了）
-
-   ★三条安全规矩（优化绝不能让键鼠失灵）★：
-     ① 常驻起不来/崩了/写失败 → ★自动回退一次性 spawn★ ✓（原路径一字不改）
-     ② 环境变量 PET_INPUT_ONESHOT=1 → 强制回退 ✓（一键关掉这个优化）
-     ③ 常驻进程空闲太久自动收掉 ✓（别留一个孤儿进程）
-*/
-let _proc = null;
-let _procAt = 0;
-let _procErrs = [];
-const PROC_IDLE_MS = 5 * 60 * 1000;
-
-function oneshotForced() {
-  return String(process.env.PET_INPUT_ONESHOT || '') === '1';
-}
-
-function procAlive() {
-  if (!_proc || _proc.killed || _proc.exitCode !== null) return false;
-  return true;
-}
-
-function ensureProc() {
-  if (oneshotForced()) return null;
-  if (procAlive()) {
-    if (Date.now() - _procAt > PROC_IDLE_MS) { try { _proc.stdin.write("quit\n"); } catch (e) {} try { _proc.kill(); } catch (e) {} _proc = null; }
-    else return _proc;
-  }
-  try {
-    const { spawn } = require('child_process');
-    _proc = spawn(exePath(), ['serve'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
-    _proc.stdout.setEncoding('utf8');
-    _proc.stderr.setEncoding('utf8');
-    /* ★ 收 ERR 与崩溃信息：优化之后如果出错，必须还能看见 ✓ */
-    let acc = "";
-    const onData = (d) => {
-      acc += d;
-      let i;
-      while ((i = acc.indexOf("\n")) >= 0) {
-        const line = acc.slice(0, i).trim();
-        acc = acc.slice(i + 1);
-        if (line.indexOf("ERR ") === 0) {
-          _procErrs.push({ at: Date.now(), msg: line.slice(4) });
-          while (_procErrs.length > 20) _procErrs.shift();
-          try { require('./debug').log('[input] 常驻模式报错: ' + line.slice(4)); } catch (e) {}
-        }
-      }
-    };
-    _proc.stdout.on("data", onData);
-    _proc.stderr.on("data", onData);
-    _proc.on('exit', () => { _proc = null; });
-    _proc.on('error', () => { _proc = null; });
-    _procAt = Date.now();
-    return _proc;
-  } catch (e) { _proc = null; return null; }
-}
-
-/* 常驻进程的一次性调用（失败返回 false，由 run() 回退）*/
-function tryProc(action, args) {
-  const p = ensureProc();
-  if (!p || !p.stdin || p.stdin.destroyed) return false;
-  let line;
-  if (action === "type") {
-    /* ★ type 的文本必须走 base64★：协议按空格切，带空格/换行/中文的文本会被切碎 ✓ */
-    line = "type " + Buffer.from(String(args[0] == null ? "" : args[0]), "utf8").toString("base64");
-  } else {
-    line = [action].concat(args.map(String)).join(" ");
-  }
-  try {
-    p.stdin.write(line + "\n");
-    _procAt = Date.now();
-    return true;
-  } catch (e) {
-    _proc = null;
-    return false;
-  }
-}
-
-function procErrors() { return _procErrs.slice(); }
-
-function procStatus() {
-  return { persistent: procAlive(), oneshotForced: oneshotForced(), recentErrors: _procErrs.length };
-}
 function run(action, args) {
   const exe = exePath();
   if (!fs.existsSync(exe)) throw new Error('缺少 input.exe');
-  /* ★ 优先走常驻进程；任何一步不对就回退到原来的 spawnSync 路径 ✓ */
-  if (tryProc(action, args)) return true;
   const r = spawnSync(exe, [action].concat(args.map(String)), { encoding: 'utf8', timeout: 8000, windowsHide: true });
   if (r.error) throw r.error;
   if (r.status !== 0) throw new Error('input 失败：' + String(r.stderr || '').trim());
@@ -151,47 +57,12 @@ function run(action, args) {
  *   注：动作失败时这条预期落点会失效，但检测里有 3 秒窗口 + 40px 半径，不会长期误判。 */
 function mark(x, y) { try { userinput.notePetMoveModel(x, y); } catch {} }
 
-/* ★★ 坐标来源证明闸门（2026-10-11 主人要求：默认必须有定位来源）★★
- *
- * 为什么放在**这一层** ✗→✓：这里是**所有**键鼠动作的唯一出口 ——
- *   click/rclick/dclick/move 走 safedrive ✓，而 drag/scroll（以及 assistant 里
- *   find_template_scroll 的内部滚动）是**直接调本模块**的 ✓；
- *   只在一处把关，就不会出现"某条路没人管"✗（这正是"坐标很多都是错的"的另一半来源：
- *   模型直接写 click|x,y / drag|x,y|x,y / scroll|x,y ✓）。
- *
- * 规则：坐标必须来自**本次会话已登记的定位 offer**
- *   （uia_find / find_text / find_template / find_owned / click_checked / grid_count / icon_lib / locate ✓，
- *   且只认**已换算成她坐标空间**的那一种 —— 图片像素不算 ✓）。
- * 没有登记 → 抛 ❌（reason='no-provenance'）✓ —— 上层那条链会把它记成失败 ✓。
- *
- * ★逃生门★：`{ requireOffer:false, why:'<用途>' }` —— `why` 必填、放行会**记日志**
- *   （谁/什么时候/用途 ✓）；只给探针/开发/诊断用，**不写进她读得到的工具表** ✗
- *   （否则模型会学会绕 ✓）。
- */
-let _lastBypass = null;
-function assertProvenance(action, x, y, opt) {
-  const o = opt || {};
-  let g;
-  try {
-    g = require('./prov').instance.gate(action, x, y, { requireOffer: o.requireOffer, why: o.why });
-  } catch (e) {
-    return;                       // 账本本身出问题 → 不拦（绝不让记账影响键鼠 ✓）
-  }
-  if (!g || g.ok) { if (g && g.bypass) _lastBypass = { action: action, x: x, y: y, why: g.bypass, at: Date.now() }; return; }
-  const err = new Error('❌ ' + g.reason + '\n' + (g.hint || '') + ' [' + (g.code || 'no-provenance') + ']');
-  err.blocked = true; err.reason = g.code || 'no-provenance'; err.hint = g.hint || ''; err.detail = g;
-  throw err;
-}
-/* 最近一次"逃生门放行"记录（回执里要写出来 ✓；读一次就清空，避免张冠李戴 ✓） */
-function takeBypass() { const b = _lastBypass; _lastBypass = null; return b; }
-
-/* 动作函数：最后一个参数是**可选**的 {requireOffer, why} ✓（不传就是默认严格 ✓） */
-function click(x, y, opt) { assertProvenance('click', x, y, opt); const p = norm(x, y); mark(x, y); return run('click', p); }
-function rclick(x, y, opt) { assertProvenance('rclick', x, y, opt); const p = norm(x, y); mark(x, y); return run('rclick', p); }
-function dclick(x, y, opt) { assertProvenance('dclick', x, y, opt); const p = norm(x, y); mark(x, y); return run('dclick', p); }
-function move(x, y, opt) { assertProvenance('move', x, y, opt); const p = norm(x, y); mark(x, y); return run('move', p); }
-function drag(x1, y1, x2, y2, opt) { assertProvenance('drag', x1, y1, opt); const p = norm(x1, y1).concat(norm(x2, y2)); mark(x2, y2); return run('drag', p); }
-function scroll(x, y, delta, opt) { assertProvenance('scroll', x, y, opt); const p = norm(x, y); mark(x, y); return run('scroll', p.concat([String(delta == null ? 120 : delta)])); }
+function click(x, y) { const p = norm(x, y); mark(x, y); return run('click', p); }
+function rclick(x, y) { const p = norm(x, y); mark(x, y); return run('rclick', p); }
+function dclick(x, y) { const p = norm(x, y); mark(x, y); return run('dclick', p); }
+function move(x, y) { const p = norm(x, y); mark(x, y); return run('move', p); }
+function drag(x1, y1, x2, y2) { const p = norm(x1, y1).concat(norm(x2, y2)); mark(x2, y2); return run('drag', p); }
+function scroll(x, y, delta) { const p = norm(x, y); mark(x, y); return run('scroll', p.concat([String(delta == null ? 120 : delta)])); }
 function type(text) { return run('type', [String(text)]); }
 
 /* 键名白名单（和 vendor/input/Input.cs 的 Vk() 保持一致）。
@@ -212,6 +83,7 @@ const KEY_NAMES = ['enter', 'esc', 'escape', 'tab', 'space', 'backspace', 'delet
    以前这些要么被拒、要么更糟 —— 直接把 ASCII 当 VK 发出去（见 Input.cs 的修复），静默按错键。 */
 const KEY_ALIAS = {
   plus: 'shift+equal', '+': 'shift+equal', underscore: 'shift+minus', '_': 'shift+minus',
+  multiply: 'shift+8', times: 'shift+8', '*': 'shift+8',
   equal: 'equal', '=': 'equal', minus: 'minus', '-': 'minus',
   comma: 'comma', ',': 'comma', less: 'shift+comma', '<': 'shift+comma',
   period: 'period', dot: 'period', '.': 'period', greater: 'shift+period', '>': 'shift+period',
@@ -259,6 +131,18 @@ function validateKey(name) {
   }
   return parts.join('+');
 }
+
+/* 一次动作里的顺序按键。逗号表示“依次按”，加号仍表示“同时按”的组合键。
+ * 例如：1,0,0,multiply,1,9,9,enter。
+ * 先把整串全部校验完再允许执行，避免前半段已经输入、后半段才因坏键名失败。 */
+function parseKeySequence(value) {
+  const raw = String(value == null ? '' : value).trim();
+  if (!raw) throw new Error('按键序列为空');
+  const items = raw.split(',').map((item) => item.trim());
+  if (items.some((item) => !item)) throw new Error('按键序列里有空按键（是不是多了个逗号？）');
+  if (items.length > 64) throw new Error('按键序列过长（最多 64 个）');
+  return items.map(validateKey);
+}
 function key(name) { return run('key', [validateKey(name)]); }
 
 /* 把所有可能卡住的修饰键和鼠标键松开。
@@ -270,4 +154,4 @@ function releaseAll() {
   try { return run('releaseall', []); } catch { return false; }
 }
 
-module.exports = { click, rclick, dclick, move, drag, scroll, type, key, W, H, exePath, norm, releaseAll, validateKey, procStatus, procErrors, KEY_NAMES, space, assertProvenance, takeBypass };
+module.exports = { click, rclick, dclick, move, drag, scroll, type, key, W, H, exePath, norm, releaseAll, validateKey, parseKeySequence, KEY_NAMES, space };

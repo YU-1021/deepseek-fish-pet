@@ -233,7 +233,9 @@ if (window.petAPI.onRunAction) window.petAPI.onRunAction((a) => {
   box.className = 'msg sys';
   box.textContent = '🎤 你刚才用语音交代的事：' + a.tool + (a.arg ? ' ' + a.arg : '');
   $('msgs').appendChild(box); scroll();
-  renderAction(box, a, () => runTask(box, a, 1), () => {});
+  renderAction(box, a,
+    (approvalToken) => runTask(box, a, 1, { approvalToken }),
+    (result) => runTask(box, a, 1, { result }));
 });
 
 /* ---------------- 🎮 游戏助手 ---------------- */
@@ -740,67 +742,6 @@ function addSys(text) {
   $('msgs').appendChild(d); scroll();
 }
 
-/* ★★ 过程气泡（照 DSH 的设计做）★★
-   用户诉求："现在做一次任务这输出太多了，得像你这样的显示"。
-   根因：原来多步任务的**每个中间步骤**都是 addPet —— 一整条中英双语消息 + 一排选项，
-   一个 8 步任务刷 8 条长消息 ✗。
-   DSH 的做法（我读它的 client.js 学到的）：**一个过程气泡装一组调用**，
-   标题按【种类】聚合（「已读取文件，运行了命令」），运行中显示「正在运行命令」，
-   细节收在里面可展开 —— 而不是一条调用一条消息。
-   这里的实现刻意**极简、零新增风险**：
-     · 不引入新消息类型、不加新 CSS 类、不动任何初始化路径
-     · 只复用已经能正常工作的 addSys()（它做的就是 appendChild 一个 div.msg.sys）
-     · 全程维护**同一个元素**，只改它的 textContent
-   → 最坏情况也只是这一行文字不对，绝不可能像前两次那样把整个聊天窗弄空白 ✗✓。 */
-let PROC = null;
-const PROC_KIND = {
-  look: '看屏幕', commands: '操作', window: '找窗口', web: '网页', write: '写入', other: '操作',
-};
-/* 把工具名映射成 DSH 那种"种类" */
-function procKind(tool) {
-  const t = String(tool || '');
-  if (/^(screen_look|screen_shot|screen_diff|watch_screen)$/.test(t)) return 'look';
-  if (/^(click|rclick|dclick|move|drag|scroll|type|key)$/.test(t)) return 'commands';
-  if (/^(focus_window|windows_list|find_text|find_template|find_template_scroll|uia_find|uia_dump)$/.test(t)) return 'window';
-  if (/^(web_open|web_read|web_click|web_type)$/.test(t)) return 'web';
-  if (/^(skill_write|proj_run|memory_)/.test(t)) return 'write';
-  return 'other';
-}
-/* 刷新那一行的文字（聚合摘要，照 DSH 的 processTitle 思路） */
-function procRender(live) {
-  try {
-    if (!PROC || !PROC.el) return;
-    const cnt = {};
-    for (const it of PROC.items) cnt[it.kind] = (cnt[it.kind] || 0) + 1;
-    const kinds = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a]).slice(0, 3)
-      .map((k) => (PROC_KIND[k] || k) + (cnt[k] > 1 ? '×' + cnt[k] : ''));
-    const summary = kinds.length ? kinds.join(' · ') : '准备';
-    const more = Object.keys(cnt).length > 3 ? ' 等 ' + Object.keys(cnt).length + ' 类' : '';
-    const failN = PROC.items.filter((x) => x.ok === false).length;
-    PROC.el.textContent = live
-      ? '⏳ 进行中：' + summary + more + '　（' + String(live).slice(0, 60) + '）'
-      : '✅ 已完成：' + summary + more + (failN ? '　（其中 ' + failN + ' 步失败）' : '');
-    if (typeof scroll === 'function') scroll();
-  } catch (e) { /* ★ 绝不外抛 ★ */ }
-}
-/* 开始/继续一个过程（一个任务只有一个气泡） */
-function procAdd(tool, detail, ms, ok) {
-  try {
-    if (!PROC) {
-      addSys('⏳ 开始…');
-      const box = $('msgs');
-      PROC = { el: box.lastElementChild, items: [] };
-    }
-    PROC.items.push({ kind: procKind(tool), tool: String(tool || ''), text: String(detail || ''), ms: ms || 0, ok });
-    procRender(String(tool || '') + ' ' + String(detail || ''));
-    return PROC.el;
-  } catch (e) { PROC = null; return null; }
-}
-/* 任务收尾：把同一行改成总结 */
-function procDone() {
-  try { if (PROC) { procRender(''); PROC = null; } } catch (e) { PROC = null; }
-}
-
 // 共享屏幕：把助手看到的截图直接贴进对话
 function addShot(dataUrl) {
   const d = document.createElement('div');
@@ -811,10 +752,16 @@ function addShot(dataUrl) {
 
 // 执行一个动作：显示结果 + 截图，返回结果对象。
 // 关键：工具抛异常时**不中断任务**，而是把报错当成"结果"交回给她，让她自己分析、自己修、修不了再上报。
-async function execAction(action) {
+async function execAction(action, approvalToken) {
   try {
-    const r = await window.petAPI.assistantRun(action);
+    const r = await window.petAPI.assistantRun({ action, approvalToken: approvalToken || '' });
     if (r && r.image) addShot(r.image);
+    if (r && r.ok === false) {
+      taskFailed = true;
+      const blocked = r.result || ('操作未执行：' + (r.reason || r.decision || '被安全策略拦截'));
+      addSys('🛡️ ' + blocked);
+      return Object.assign({}, r, { result: blocked });
+    }
     addSys('🤖 ' + ((r && r.result) ? r.result : '（已执行）'));
     // 工具没抛异常、但结果本身是失败（脚本退出码非 0、超时、被拒绝…）也算这一趟没办成
     if (r && /^(❌|⏱|⚠️)|失败|出错|超时|不被允许/.test(String(r.result || ''))) taskFailed = true;
@@ -835,18 +782,8 @@ async function refreshBudget() {
 }
 function reportTask() {
   /* 把**显式的停止原因**一并上报（completed / step-budget / look-streak / no-result / no-next / aborted / error）。
-     以前只知道"任务结束了"，查不出为什么 —— 今天那次自转就是因此才要翻代码找根因。
-     ★2026-10-10：连 steps / lookStreak 一起带上★ —— 主进程会把它们写进**会话日志**
-     （照 DSH 的 turn/end）。这样"这一轮走了几步、因为什么停"都能 grep 到，
-     也能直接用来验证"点击前环境检查"那几条修好没有。 */
-  let st = null;
-  try { st = LOOP ? LOOP.stats() : null; } catch (e) {}
-  try {
-    window.petAPI.statsTask({
-      ok: !taskFailed, stopReason: taskStopReason,
-      steps: st ? st.steps : null, lookStreak: st ? st.lookStreak : null,
-    });
-  } catch {}
+     以前只知道"任务结束了"，查不出为什么 —— 今天那次自转就是因此才要翻代码找根因。 */
+  try { window.petAPI.statsTask({ ok: !taskFailed, stopReason: taskStopReason }); } catch {}
   refreshBudget();
 }
 
@@ -871,60 +808,12 @@ let taskStopReason = null;
    原来这里直接判 completed 收尾 → 任务静默死掉（实测 4 次，用户两次问"她怎么不动了"）。
    现在最多把循环续 2 次、催她要 ACTION。 */
 let promiseNudge = 0;
-/* ★★ 停止指令（2026-10-10 修：用户说「停」她不停 ✗）★★
-   实测：用户说「停」→ 它被当成**普通聊天消息** ✗ → 她只回一句话 ✓，
-   而**正在跑的 runTask 循环完全不知道** ✗ → 同一秒她还在继续点 ✓。
-   ★ 只认**整句就是停止词**✗→✓ —— 避免误伤「停下来看看这个」这种正常话 ✓ */
-const STOP_RE = /^\s*(停|停下|停下来|停止|停手|住手|收手|打住|别做|别点了|别弄了|别动了|别搞了|取消|算了|不做了|stop|halt|ting|tíng)\s*[!！。.~、]*\s*$/i;
-function isStopCmd(t) { return STOP_RE.test(String(t || "")); }
-/* ★ 代号：停止时 ++ ✗ —— runTask 入口记下自己的号，变了就整个链条退出 ✓★ */
-let taskGen = 0;
-function aborted(gen) { return gen !== taskGen; }
-
-/* ★ 收尾核对（铁律 3 的程序强制）★
-   TASK_TARGET = 这一轮任务里"要找到的那个东西"（只认带引号的目标名 ✓）
-   targetChecked = 是否已经催过她一次（★只催一次，绝不无限循环 ✗★） */
-let lastUserText = "";
-let TASK_TARGET = null;
-let targetChecked = false;
-/* 从任务原文里提取"带引号的目标名"——★只认引号，避免把"所有干员"当目标 ✗★ */
-function extractTarget(text) {
-  const t = String(text || "");
-  const m = t.match(/找[出到]?[^「『"\']{0,6}[「『"\']([^「」『』"\']{1,14})[」』"\']/);
-  if (m && m[1]) return m[1].trim();
-  const m2 = t.match(/[「『"\']([^「」『』"\']{1,14})[」』"\']\s*(?:在哪|在什么位置|的位置)/);
-  return (m2 && m2[1]) ? m2[1].trim() : null;
-}
-/* 收尾里算不算"交代了目标" */
-function targetAddressed(said) {
-  if (!TASK_TARGET) return true;
-  const s2 = String(said || "");
-  if (s2.indexOf(TASK_TARGET) >= 0) return true;
-  return /没找到|找不到|没有找到|没看到|没看见|没有它|不在这|不在屏幕|无法找到|未见/.test(s2);
-}
-
 function newLoop() {
   if (!window.PetLoop) return null;
   return window.PetLoop.create({ lookOnlyTools: LOOK_ONLY_TOOLS, lookStreakMax: LOOK_STREAK_MAX, stepBudget: stepBudget });
 }
-async function runTask(msgEl, action, depth) {
-  /* ★★ 中止检查（说停就停）★★ —— 记下我这一代的号 ✓ */
-  const myGen = taskGen;
-  if (aborted(myGen)) {
-    /* 用户已经喊停了 ✓ —— 静默退出，不再做任何动作 ✗ */
-    try { procDone(); } catch (e) {}
-    try { if (LOOP) taskStopReason = LOOP.finish('aborted').reason; } catch (e) {}
-    if (!taskStopReason) taskStopReason = '用户喊停（aborted）';
-    try { reportTask(); } catch (e) {}
-    return;
-  }
-  if (depth === 1) {
-    taskFailed = false; lookStreak = 0; taskStopReason = null; promiseNudge = 0; LOOP = newLoop();
-    /* ★ 首轮：从这一轮任务的原文里取出"要找到的目标"★ */
-    targetChecked = false;
-    try { TASK_TARGET = extractTarget((lastUserText || "")); } catch (e) { TASK_TARGET = null; }
-    if (TASK_TARGET) addSys("🎯 这一轮的目标词是「" + TASK_TARGET + "」—— 收尾时我必须交代它找到了没有 ✓");
-  }
+async function runTask(msgEl, action, depth, options) {
+  if (depth === 1) { taskFailed = false; lookStreak = 0; taskStopReason = null; promiseNudge = 0; LOOP = newLoop(); }
   if (LOOP) {
     const d = LOOP.beforeStep({ tool: action.tool });
     if (d.kind === 'stop') {
@@ -941,23 +830,16 @@ async function runTask(msgEl, action, depth) {
     reportTask();
     return;
   }
-  /* ★ 过程气泡：这一小步开始（沿用 DSH"一个气泡装一组调用"的思路）★ */
-  const _pt0 = Date.now();
-  procAdd(action.tool, action.arg, 0, null);
-  const r = await execAction(action);
-  /* ★ 标成完成/失败 —— 仍然是同一个气泡，只更新文字 ★ */
-  try {
-    const _txt = (r && (r.result || r.text)) ? String(r.result || r.text) : '';
-    const _bad = /^(❌|⚠️|✗)/.test(_txt.trim()) || /失败|错误|FAIL|被拦|不支持/.test(_txt.slice(0, 120));
-    procAdd(action.tool, action.arg, Date.now() - _pt0, !_bad);
-  } catch (e) {}
-  if (!r) { if (LOOP) taskStopReason = LOOP.finish('no-result').reason; procDone(); reportTask(); return; }
+  const r = (options && options.result) ? options.result : await execAction(action, options && options.approvalToken);
+  if (!r) { if (LOOP) taskStopReason = LOOP.finish('no-result').reason; reportTask(); return; }
   if (r.action) {
     const box = document.createElement('div');
     box.className = 'msg sys';
     box.textContent = '🤖 下一步：' + r.action.tool + (r.action.arg ? ' ' + r.action.arg : '');
     $('msgs').appendChild(box); scroll();
-    renderAction(box, r.action, () => runTask(box, r.action, depth + 1), () => {});
+    renderAction(box, r.action,
+      (approvalToken) => runTask(box, r.action, depth + 1, { approvalToken }),
+      (result) => runTask(box, r.action, depth + 1, { result }));
     return;
   }
   let next;
@@ -965,19 +847,14 @@ async function runTask(msgEl, action, depth) {
     next = await window.petAPI.chatContinue({ tool: action.tool, arg: action.arg, result: r.result });
   } catch (e) { if (LOOP) taskStopReason = LOOP.fail(e).reason; addErr('模型继续失败：' + e.message); reportTask(); return; }
   if (!next || !next.en) { if (LOOP) taskStopReason = LOOP.finish('no-next').reason; reportTask(); return; }
-  /* ★★ 关键：中间步骤不再生成整条中英双语消息（用户："输出太多了"）★★
-     有下一步动作 → 只更新那个过程气泡（一行摘要）；
-     没有动作（=收尾）→ 才 addPet 完整渲染 + 朗读。 */
+  const pe = addPet(next.en, next.zh, next.words);
+  renderChoices(next.choices);
   if (next.action) {
-    const holder = document.createElement('div');
-    holder.className = 'msg step-holder';
-    holder.style.display = 'none';
-    $('msgs').appendChild(holder);
-    renderAction(holder, next.action, () => runTask(holder, next.action, depth + 1), () => {});
+    // 中间步骤：只显示不朗读，继续下一步
+    renderAction(pe, next.action,
+      (approvalToken) => runTask(pe, next.action, depth + 1, { approvalToken }),
+      (result) => runTask(pe, next.action, depth + 1, { result }));
   } else {
-    procDone();
-    const pe = addPet(next.en, next.zh, next.words);
-    renderChoices(next.choices);
     /* ★ 她这条只说话、没给 ACTION —— 以前直接当"做完了"收尾，任务就静默冻死。
        如果她那句话**听起来还在继续做**（"我这就去/找到了/再看一眼/稍等"），
        就把循环续上、明确催她要 ACTION（最多 2 次，避免死循环）。 */
@@ -994,38 +871,15 @@ async function runTask(msgEl, action, depth) {
         if (nn && nn.en) {
           const ne = addPet(nn.en, nn.zh, nn.words);
           renderChoices(nn.choices);
-          if (nn.action) { renderAction(ne, nn.action, () => runTask(ne, nn.action, depth + 1), () => {}); return; }
+          if (nn.action) {
+            renderAction(ne, nn.action,
+              (approvalToken) => runTask(ne, nn.action, depth + 1, { approvalToken }),
+              (result) => runTask(ne, nn.action, depth + 1, { result }));
+            return;
+          }
           speak(nn.en);
         }
       } catch {}
-    }
-    /* ★★★ 铁律 3 的程序强制：收尾必须交代"用户要的那个东西"★★★
-       ★只催一次★（targetChecked ✓）—— 误判可以接受，把她卡死不行 ✗ */
-    const _said = String(next.zh || "") + " " + String(next.en || "");
-    if (TASK_TARGET && !targetChecked && !targetAddressed(_said)) {
-      targetChecked = true;
-      addSys("🎯 停一下 —— 主人要的是「" + TASK_TARGET + "」，"
-        + "但你这条收尾里**既没提到它、也没说没找到** ✗。\n"
-        + "★请明确回答一句：找到了还是没找到？★"
-        + "（如果没找到，就说清试过什么、需要主人做什么 ✓ —— 这是允许的，比含糊过去好得多 ✓）");
-      try {
-        const _nn = await window.petAPI.chatContinue({
-          tool: "screen_look", arg: "（收尾核对）",
-          result: "🎯 主人这一轮要你找的是「" + TASK_TARGET + "」。你上一条收尾里"
-            + "既没有提到它、也没有说没找到 ✗。请**明确回答**："
-            + "① 找到了就说它在哪；② 没找到就直说\"我没找到 " + TASK_TARGET + "\"，"
-            + "并说清试过哪几种办法、需要主人做什么。★不要用别的观察来含糊过去 ✗★",
-        });
-        if (_nn && _nn.en) {
-          const _ne = addPet(_nn.en, _nn.zh, _nn.words);
-          renderChoices(_nn.choices);
-          if (_nn.action) { renderAction(_ne, _nn.action, () => runTask(_ne, _nn.action, depth + 1), () => {}); return; }
-          speak(_nn.en);
-          if (LOOP) taskStopReason = LOOP.finish("completed").reason;
-          reportTask();
-          return;
-        }
-      } catch (e) {}
     }
     if (LOOP) taskStopReason = LOOP.finish('completed').reason;
     speak(next.en);   // 最后一句才朗读
@@ -1033,23 +887,92 @@ async function runTask(msgEl, action, depth) {
   }
 }
 
-// AI 助手操作请求：允许 / 拒绝；「完全权限」档自动执行
-function renderAction(msgEl, action, onApprove, onDeny) {
-  if (cfg.assistant === 'full') {
-    addSys('🤖 自动执行：' + action.tool + (action.arg ? ' ' + action.arg : ''));
-    if (onApprove) onApprove(); else execAction(action);
-    return;
-  }
+const POLICY_LABELS = {
+  'destructive-action': '删除或破坏性操作',
+  'overwrite-existing': '将覆盖已有内容',
+  'execute-local-file': '将执行本地文件',
+  'external-side-effect': '将操作网页并产生外部影响',
+  'unverified-target': '点击位置没有可信的视觉定位依据',
+  'permission-denied': '当前助手权限不允许',
+  'focus-not-verified': '没有确认键盘输入的目标窗口',
+  'user-active': '主人正在使用鼠标或键盘',
+};
+function policyText(reason) { return POLICY_LABELS[String(reason || '')] || String(reason || '需要确认'); }
+function blockedActionResult(action, decision, reason) {
+  return {
+    ok: false,
+    decision: decision || 'deny',
+    reason: reason || 'permission-denied',
+    result: '操作 `' + action.tool + '` 未执行：' + policyText(reason),
+  };
+}
+
+// 所有动作先问主进程策略；full 只代表能力上限，不代表跳过危险操作确认。
+async function renderAction(msgEl, action, onApprove, onDeny) {
   const bar = document.createElement('div');
   bar.className = 'actionbar';
-  bar.innerHTML = `<span class="atool">🤖 ${esc(action.tool)}</span><span class="aarg" title="${esc(action.arg)}">${esc(action.arg)}</span>`;
+  bar.innerHTML = `<span class="atool">🤖 ${esc(action.tool)}</span><span class="aarg" title="${esc(action.arg)}">${esc(action.arg)}</span><span class="areason">检查权限…</span>`;
+  msgEl.appendChild(bar);
+  scroll();
+
+  let policy;
+  try { policy = await window.petAPI.assistantInspect(action); }
+  catch (error) {
+    const result = blockedActionResult(action, 'deny', 'permission-check-failed');
+    result.result += '（' + ((error && error.message) || error) + '）';
+    bar.remove();
+    addSys('🛡️ ' + result.result);
+    if (onDeny) onDeny(result);
+    return;
+  }
+  if (!policy || policy.decision === 'deny') {
+    const result = blockedActionResult(action, 'deny', policy && policy.reason);
+    bar.remove();
+    addSys('🛡️ ' + result.result);
+    if (onDeny) onDeny(result);
+    return;
+  }
+  if (policy.decision === 'allow') {
+    bar.remove();
+    addSys('🤖 自动执行：' + action.tool + (action.arg ? ' ' + action.arg : ''));
+    if (onApprove) onApprove(''); else execAction(action, '');
+    return;
+  }
+
+  const reason = bar.querySelector('.areason');
+  reason.textContent = policyText(policy.reason);
   const allow = document.createElement('button'); allow.textContent = '允许'; allow.className = 'allow';
   const deny = document.createElement('button'); deny.textContent = '拒绝'; deny.className = 'deny';
   bar.appendChild(allow); bar.appendChild(deny);
-  msgEl.appendChild(bar);
   scroll();
-  allow.addEventListener('click', () => { bar.remove(); if (onApprove) onApprove(); else execAction(action); });
-  deny.addEventListener('click', () => { bar.remove(); addSys('已拒绝该操作'); if (onDeny) onDeny(); });
+  let settled = false;
+  const lock = () => { settled = true; allow.disabled = true; deny.disabled = true; };
+  allow.addEventListener('click', async () => {
+    if (settled) return;
+    lock();
+    reason.textContent = '正在确认…';
+    let approved;
+    try { approved = await window.petAPI.assistantApprove(action); }
+    catch (error) { approved = { ok: false, reason: 'approval-failed', error: (error && error.message) || String(error) }; }
+    if (!approved || !approved.ok || !approved.token) {
+      const result = blockedActionResult(action, 'deny', (approved && approved.reason) || 'approval-failed');
+      bar.remove();
+      addSys('🛡️ ' + result.result);
+      if (onDeny) onDeny(result);
+      return;
+    }
+    bar.remove();
+    if (onApprove) onApprove(approved.token); else execAction(action, approved.token);
+  });
+  deny.addEventListener('click', () => {
+    if (settled) return;
+    lock();
+    bar.remove();
+    const result = blockedActionResult(action, 'deny', 'user-rejected');
+    result.result = '主人已拒绝操作 `' + action.tool + '`。';
+    addSys('已拒绝该操作');
+    if (onDeny) onDeny(result);
+  });
 }
 function renderChoices(choices) {
   const box = $('choices');
@@ -1127,30 +1050,8 @@ $('trInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ct
 
 /* ---------------- 对话 ---------------- */
 async function send(text, opts) {
-  try { lastUserText = String(text || ""); } catch (e) {}
   text = String(text || '').trim();
   if (!text || busy) return;
-  /* ★★★ 停止指令：先把正在跑的任务链断掉 ✗→✓ ★★★
-     ★顺序很重要✗★：先 ++ 代号（让 in-flight 的 runTask 失效 ✓），
-     再去请她回一句话 ✓ —— 而且**不管她回什么动作都不执行** ✗ */
-  if (isStopCmd(text)) {
-    taskGen++;
-    addUser(text, opts);
-    busy = true;
-    try {
-      const reply = await window.petAPI.chatSend({ text });
-      const pe = addPet(reply.en, reply.zh, reply.words);
-      renderChoices(reply.choices);
-      refreshMood();
-      /* ★无视她回复里的动作 ✗★ —— 免得她"停"完又点一下 ✓ */
-      if (reply.action) {
-        addSys("⏹ 你刚说过停 —— 这一轮的任务链已经断了 ✓，所以这个动作我没有执行 ✓");
-      }
-      speak(reply.en);
-    } catch (e) { addErr(e.message || String(e)); }
-    busy = false;
-    return;
-  }
   busy = true;
   $('input').value = ''; $('choices').innerHTML = '';
   addUser(text, opts);
@@ -1165,7 +1066,9 @@ async function send(text, opts) {
     if (reply.files && reply.files.length) renderFiles(pe, reply.files);
     if (reply.action) {
       // 有动作：进入多步任务循环（首句由流式 partial 读，中间只显示，最后一句再读）
-      renderAction(pe, reply.action, () => runTask(pe, reply.action, 1), () => {});
+      renderAction(pe, reply.action,
+        (approvalToken) => runTask(pe, reply.action, 1, { approvalToken }),
+        (result) => runTask(pe, reply.action, 1, { result }));
     } else {
       if (!partialSpoken) speak(reply.en);
     }
@@ -1709,118 +1612,3 @@ function greet() {
     { en: 'Morning! A bit sleepy though.', zh: '早！不过还有点困。', ipa: '/ˈmɔːnɪŋ! ə bɪt ˈsliːpi ðəʊ/' }
   ]);
 }
-
-/* ═══════════════════════════════════════════════════════════════════════════
- * ★★★ 【停止】选项（2026-10-10）—— 主人："给个停止的选项，你今天必须修好"★★★
- *
- * 【为什么必须有它 ✗】（今天的真实现场）
- *   唯一的停止开关是上面那个 STOP_RE：★整条消息必须恰好是一个"停"字★ ✗，
- *   而且它走的是**聊天消息**这条路 ✓ —— 她跑任务时聊天框还是**最小化**的 ✓
- *   （见 main.js 的"任务期隐藏"✓）→ 主人按什么、点什么都停不下来 ✗ → 他火了 ✓。
- *
- * 【现在两条路都接上，机制**复用**已有的 `taskGen` 代际号 ✓（不新造 ✗）】
- *   ① 界面上的「⏹ 停止」按钮（#stop ✓ 一直在 ✓，跑任务时会闪一下 ✓）；
- *   ② ★全局快捷键 Ctrl+Alt+S★（main.js 的 globalShortcut ✓，任何窗口焦点下都有效 ✓）
- *      —— 它从 main 发 `task:stop` 过来 ✓，这里收到后走**同一个** applyStop ✓。
- *
- * 【停止要"真的停"✗→✓：这里做四件事，顺序有意义 ✗★】
- *   ① `taskGen++` —— ★先断代★：任何 in-flight 的 runTask 一回到入口就静默退出 ✓，
- *      而且后面每一次递归调用都带着旧代号 ✓ → ★一个动作都不会再执行★ ✓；
- *   ② `LOOP.finish('interrupted')` —— ★冻结停止原因★ ✓：loop.js 的 finish 是"第一次说了算"✓，
- *      所以之后 runTask 再问一次，拿到的仍然是 interrupted ✓（不会被改写成 completed ✗），
- *      最终 reportTask 把它**如实落进会话日志** ✓（照 DSH 的 turn/end ✓）；
- *   ③ 停朗读 + 清掉还没批准的动作条 ✓（停止之后屏幕上不该还留着一个"允许"等我点 ✗）；
- *   ④ 立刻在聊天窗里写一行状态 ✓（main 还会让桌宠弹一个气泡 ✓ —— 聊天框最小化时也看得见 ✓）。
- *
- * ★这一段是"只加不改"✗★：不动上面任何一行已有逻辑 ✓（那是主人反复强调的：渲染层不敢乱动 ✓），
- *  只从外面挂事件 ✓；并且留了 `window.__petStop` 给探针**真的**点一下 ✓（不是自查自报 ✓）。
- * ═══════════════════════════════════════════════════════════════════════════ */
-(function () {
-  'use strict';
-  let stopHotkey = '';   // ★真正注册上的那个全局键★（问主进程要来 ✓；见下面 taskStopState ✓）
-
-  function applyStop(via) {
-    const why = String(via || '停止按钮');
-    /* ★① 断代★（关键：这一步之后 runTask 的任何一次进入都会走 aborted 分支 ✓） */
-    taskGen++;
-    /* ★② 冻结停止原因★ —— interrupted（外部强制中断 ✓，与"聊天里喊停"的 aborted 分开 ✓） */
-    let r = null;
-    try { if (LOOP) r = LOOP.finish('interrupted', { via: why }); } catch (e) {}
-    taskStopReason = (r && r.reason) ? r.reason : 'interrupted';
-    /* ★③ 她说的话 / 待批准的动作一起停★ */
-    try { stopSpeech(); } catch (e) {}
-    try {
-      document.querySelectorAll('.actionbar').forEach((b) => {
-        try { b.remove(); } catch (e2) {}
-      });
-    } catch (e) {}
-    try { procDone(); } catch (e) {}
-    /* ★④ 状态要看得见★ */
-    try {
-      addSys((r && r.message) || ('⏹ 已停止（' + why + '）—— 接下来一个动作都不会再执行 ✓'));
-    } catch (e) {}
-    try { $('stop').textContent = '⏹ 已停止'; } catch (e) {}
-    try { $('stop').classList.remove('pulse'); } catch (e) {}
-    const t = setTimeout(() => { try { const b = $('stop'); if (b) b.textContent = '⏹ 停止'; } catch (e) {} }, 2500);
-    void t;
-    return { ok: true, reason: taskStopReason, via: why, gen: taskGen };
-  }
-
-  /* 按钮：点一下就停 ✓ */
-  try {
-    const btn = $('stop');
-    if (btn) {
-      btn.addEventListener('click', () => {
-        applyStop('停止按钮');
-        /* 顺带告诉 main（那一层也有一道闸门 ✓，而且快捷键与它共用同一个状态 ✓） */
-        try { if (window.petAPI.taskStop) window.petAPI.taskStop('停止按钮'); } catch (e) {}
-      });
-    }
-  } catch (e) {}
-
-  /* ★"跑任务时亮起来"✗→✓：每秒看一眼主循环的状态（纯内存读 ✓ 不花钱 ✓）——
-     她正在跑 → 按钮闪一下（一眼看出"这个键能停"✓）；跑完了 → 恢复常态 ✓。
-     ★为什么不常亮 ✗★：常亮会变成背景噪音 ✓，而且主人会以为"一直在跑"✗。 */
-  setInterval(() => {
-    try {
-      const b = $('stop');
-      if (!b) return;
-      const s = LOOP ? LOOP.stats() : null;
-      const running = !!(s && s.started && !s.reason);
-      if (running && !b.classList.contains('pulse')) b.classList.add('pulse');
-      else if (!running && b.classList.contains('pulse')) b.classList.remove('pulse');
-    } catch (e) {}
-  }, 1000);
-
-  /* ★按钮上写的快捷键必须**是真的那一个**✗→✓（真机踩到的）：
-     我在 chat.html 上写了 "Ctrl+Alt+S" ✓，而**真机实测这个键在这台机器上注册不上**✗
-     （被别的程序占着 ✓，干净进程里试也失败 ✓）→ 主进程会自动换一个能注册的键 ✓。
-     ★所以这里去问主进程"你到底注册上了哪个"✓，按实话改 title ✓
-     —— 界面上写一个按了没反应的键，正是今天主人最恼的那件事 ✗。 */
-  try {
-    if (window.petAPI.taskStopState) {
-      Promise.resolve(window.petAPI.taskStopState()).then((s) => {
-        const b = $('stop');
-        if (!b) return;
-        stopHotkey = (s && s.hotkey) || '';
-        if (stopHotkey) b.title = '停止当前任务（全局快捷键 ' + stopHotkey + '，任何窗口焦点下都有效）';
-        else b.title = '停止当前任务（★全局快捷键没注册上✗——可能是被别的软件占用了 ✓；这个按钮一直可用 ✓）';
-      }).catch(() => {});
-    }
-  } catch (e) {}
-
-  /* 全局快捷键 / 聊天里喊停 → main 发过来的事件 ✓ */
-  try {
-    if (window.petAPI.onTaskStop) {
-      window.petAPI.onTaskStop((d) => { applyStop((d && d.via) || '外部停止'); });
-    }
-  } catch (e) {}
-
-  /* ★给探针用的真入口★（probe-stop.js 调它 = 真的按一次按钮 ✓，不是"自查自报"✓） */
-  try {
-    window.__petStop = (via) => applyStop(via || '探针');
-    window.__petStopState = () => ({ taskGen, taskStopReason, hotkey: stopHotkey });
-    /* 探针要模拟"真的点按钮"：返回按钮元素，点了会走上面那条 listener ✓ */
-    window.__petStopBtn = () => $('stop');
-  } catch (e) {}
-})();
