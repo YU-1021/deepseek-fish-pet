@@ -346,7 +346,7 @@ export const LEARNING_TOOLS: LlmToolDefinition[] = [
     function: {
       name: 'review_learning',
       description:
-        '自己评估学习候选（需要主人放开自评）。action=list 看待批候选与正文摘要；觉得内容具体、边界安全、能复用就 approve（可 gray:true 先灰度），不安全/太宽泛就 reject 并写理由。',
+        '自己评估学习候选（需要主人放开自评）。主人口径：评估放宽，别太紧——action=list 看待批候选与正文摘要；只要内容具体、边界安全、能用得上就 approve（拿不准也先 gray:true 灰度试，不要轻易驳回）；只有明显重复、明显不适用（依赖还不存在的能力）或触碰红线（改代码/装插件/花资源）才 reject 并写理由。',
       parameters: {
         type: 'object',
         properties: {

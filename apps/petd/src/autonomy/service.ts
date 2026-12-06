@@ -96,7 +96,7 @@ export function selfTaskPrompt(input: { lastSummary?: string; todayCount: number
     '- 把值得记住的事写进 memory/facts.md 或写进今天的日记',
     '- 给自己做点工具：用 propose_learning 工具提一个技能候选（kind 选 skill，写清名字、用途、步骤）',
     '- 或者起草一个插件包：只写到 workspace/plugin-drafts/<名字>/ 下（plugin.json + prompt.md + skills/<名字>/SKILL.md），这是草稿',
-    '- 如果主人已经放开了自评/自装（工具列表里出现 review_learning、install_plugin_draft）：可以先 review_learning 自己评估候选、够好就批准；也可以把满足条件的草稿用 install_plugin_draft 装上——拿不准就留着，别硬装',
+    '- 如果主人已经放开了自评/自装（工具列表里出现 review_learning、install_plugin_draft）：可以先 review_learning 自己评估候选、够好就批准；也可以把满足条件的草稿用 install_plugin_draft 装上——主人口径是「评估放宽一点」：只要具体、安全、用得上就批（拿不准先灰度），别动不动驳回；只有明显重复/明显不适用/碰红线才驳回',
     '- 或者发现有意思的事，就用一两句话跟主人说一声',
     '禁止：改代码/删文件/在主人没放开时安装或启用插件/改已有的技能或插件/花游戏资源/真点游戏/访问外网。',
     '注意：技能和插件默认只能「提议」或「写草稿」，装不装、用不用最终由主人决定；不要直接写 home/plugins/ 或正式 skills/（自装也要走 install_plugin_draft 工具）。',

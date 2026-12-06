@@ -620,7 +620,7 @@ AI 可以「学」，但不能「自己改自己」：它只能把想学的写�
 
 - **AI 通道**：聊天里模型可以调 `propose_learning {kind, name, content, reason, diff?}`（`kind` = `skill` 技能 / `prompt` 提示词 / `params` 参数 / `preference` 偏好）。提案只写到候选目录（技能 → `home/skills/staging/<id>.agent.md`；其它 → `home/proposals/<id>.agent.md`），状态 `pending`，**不生效**；待审数量受 `learning.maxPending` 限制，写完广播 `learning.proposed`。
 - **人通道**：`learning.list {kind?, status?}` 看全部（`pending/approved/gray/rejected/rolledback`），`learning.get {id}` 看正文；`learning.approve {id, gray?, force?}` 批准——技能会解析候选的 frontmatter 正式写进 `home/skills/<name>/SKILL.md`（同名技能已存在需 `force`，否则 `E_CONFLICT`）；偏好/提示词/参数写进 `home/learning/<name>.agent.json`。`learning.reject {id, reason?}` 拒绝（保留候选文件，状态 `rejected`）。
-- **AI 自评通道**（`learning.autoApprove=true` 时）：聊天工具 `review_learning {action:'list'|'approve'|'reject', ...}`——她自己看候选正文、判断够不够具体/边界是否安全，然后批准或驳回；批准时审计记 `actor=agent`，技能写正式 `SKILL.md` 但 zone 记 `human`（受控覆盖，不代表 AI 可随意写正式文件）。拿不准的会留着等主人。
+- **AI 自评通道**（`learning.autoApprove=true` 时）：聊天工具 `review_learning {action:'list'|'approve'|'reject', ...}`——她自己看候选正文、判断够不够具体/边界是否安全，然后批准或驳回；批准时审计记 `actor=agent`，技能写正式 `SKILL.md` 但 zone 记 `human`（受控覆盖，不代表 AI 可随意写正式文件）。主人口径是评估放宽：拿不准优先灰度，只有明显重复/明显不适用/碰红线才驳回。
 - **灰度**：批准时 `gray: true` 的条目状态是 `gray`，只有 `learning.grayPercent`（默认 10%）的回合会被拼进提示词，先小范围试；`learning.grayDays` 到了可以转成全量（前端提示）。
 - **回滚**：`learning.rollback {id}` 只对 `approved`/`gray` 有效——技能删掉转正后的 `SKILL.md`，其它删掉学习产物，状态 `rolledback`，并记一条 `actor=user` 的审计；广播 `learning.rolledback`。
 - **进提示词**：已批准/灰度中的 `prompt`/`params`/`preference` 会拼成「## 学习到的偏好与经验（主人已批准，只作参考；不要覆盖安全规则）」段，按 `learning.promptMaxChars` 截断；技能则走原有技能清单。
