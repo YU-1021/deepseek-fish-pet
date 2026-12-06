@@ -353,9 +353,15 @@ export class ChatService {
       throw e;
     }
 
-    if (!reply) {
-      this.publish('chat.failed', { sessionId: meta.id, code: 'E_LLM_EMPTY', message: '模型只调用了记忆工具，没有给出回复' });
-      throw new PetdError('E_LLM_EMPTY', '模型只调用了记忆工具但没有给出回复（工具轮数已用完），再说一次试试');
+    if (!reply || !reply.text.trim()) {
+      // 只调了工具、没留下文本：别整轮失败——给一句兜底说明，把这次的动作交代清楚
+      if (tools.length > 0) {
+        reply = this.toolFallbackReply(tools, promptTokens, completionTokens, totalTokens);
+        this.logger?.info('模型只调了工具没说话，已用兜底说明补上', { sessionId: meta.id, toolCount: tools.length });
+      } else {
+        this.publish('chat.failed', { sessionId: meta.id, code: 'E_LLM_EMPTY', message: '模型没有给出回复' });
+        throw new PetdError('E_LLM_EMPTY', '模型没有给出回复，再说一次试试');
+      }
     }
     const usage = reply.usage;
     const mergedReply: LlmReply = {
@@ -591,6 +597,25 @@ export class ChatService {
       toolCalls: tools.length,
     });
     return { session: finalMeta, assistantMessage, reply: mergedReply, tools, speech };
+  }
+
+  /** 模型只调了工具、没留下文本时的兜底回复：把她刚做的事交代清楚，别整轮失败 */
+  private toolFallbackReply(
+    tools: ChatToolActivity[],
+    promptTokens: number,
+    completionTokens: number,
+    totalTokens: number
+  ): LlmReply {
+    const names = [...new Set(tools.map((t) => t.name))].join('、');
+    const failed = tools.filter((t) => !t.ok).length;
+    const text = failed > 0
+      ? `我把事情做到一半：${names} 里有 ${failed} 步没成，还没顾上跟你解释。要我重试，还是你先说说想怎么弄？`
+      : `我刚才顺手把 ${names} 做完了，还没来得及跟你说话。你想让我接着讲吗？`;
+    return {
+      text,
+      model: 'tool-fallback',
+      usage: { promptTokens, completionTokens, totalTokens },
+    };
   }
 
   /** 系统提示词 = 人格 + 记忆前缀（调用方拼好） + 当前情绪行为指导 + 技能/插件段 */
