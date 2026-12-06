@@ -1,0 +1,37 @@
+﻿<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>pet-ui preview</title>
+    <script>
+      window.petdBootstrap = {
+        read: async () => ({ port: 55875, token: '90151c326eb160c5051fbb1bc4686809d1d0dafc9299762cd1ef5fe0856ff891', version: '0.1.0' }),
+        readGameCapture: async () => null,
+        getBlobThumbnail: async () => null,
+        getBlobFileUrl: async () => null,
+        showChat: async () => {},
+        showPetMenu: async () => {},
+        startDrag: async () => {},
+        endDrag: async () => {},
+        resizePet: async () => 190,
+        updatePetHitRegions: () => {},
+        openApprovalWindow: async () => {},
+        closeApprovalWindow: async () => {},
+        openCuaPermissionWindow: async () => {},
+        readCuaPermission: async () => null,
+        clearCuaPermission: async () => {},
+        readDshApproval: async () => null,
+        clearDshApproval: async () => {},
+        openDshApprovalWindow: async () => {},
+        setMemoryWorkspace: async () => {},
+        onCuaPermission: () => () => {},
+        onDshApproval: () => () => {},
+      };
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

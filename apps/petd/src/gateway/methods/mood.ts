@@ -136,9 +136,14 @@ export function registerMoodMethods(reg: MethodRegistry, deps: MoodMethodDeps): 
       result: SnapshotSchema,
     },
     () => {
-      const snap = deps.store.poke();
-      deps.publish('mood.changed', { state: snap, applied: [], source: 'poke', reason: '被戳了一下' });
-      return snap;
+      const { snapshot, applied } = deps.store.poke();
+      deps.publish('mood.changed', {
+        state: snapshot,
+        applied: applied.map(entryOf),
+        source: 'poke',
+        reason: applied[0]?.reason ?? `被戳了第 ${snapshot.pokes} 次`,
+      });
+      return snapshot;
     }
   );
 

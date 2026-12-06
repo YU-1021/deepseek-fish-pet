@@ -1,5 +1,6 @@
 import { HooksSettingsPanel } from './hooks-panel';
 import { PresenceSettingsPanel } from './presence-panel';
+import { AutonomousSettingsPanel } from './autonomous-panel';
 import { VoiceSettingsPanel } from './voice-panel';
 import { AsrSettingsPanel } from './asr-panel';
 import { ReminderSettingsPanel } from './reminder-panel';
@@ -16,6 +17,7 @@ export function SecondarySettingsPanels({ config }: { config: any }) {
   return <>
     <HooksSettingsPanel/>
     <PresenceSettingsPanel/>
+    <AutonomousSettingsPanel/>
     <VoiceSettingsPanel config={config}/>
     <AsrSettingsPanel/>
     <ReminderSettingsPanel config={config.reminders}/>

@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('petdBootstrap', {
   getBlobThumbnail: (meta) => ipcRenderer.invoke('blob:thumbnail', meta),
   getBlobFileUrl: (meta) => ipcRenderer.invoke('blob:file-url', meta),
   readGameCapture: (filePath) => ipcRenderer.invoke('game:read-capture', filePath),
+  readSystemIdleSeconds: () => ipcRenderer.invoke('system:idle-seconds'),
   showChat: () => ipcRenderer.invoke('pet:show-chat'),
   showPetMenu: () => ipcRenderer.invoke('pet:show-menu'),
   startDrag: () => ipcRenderer.invoke('pet:drag-start'),

@@ -1,5 +1,7 @@
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, screen, Tray } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, powerMonitor, screen, Tray } from 'electron';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -10,6 +12,28 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 // backgrounds it and freezes the portrait webm / CSS animations.
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
+
+// 自带的 Chromium 缓存/单例锁如果落在 %APPDATA% 会被安全软件拦成 0x5（应用直接退出），
+// 默认把 userData 放到项目目录里；可用 PETUI_USER_DATA 覆盖。
+const userDataDir = process.env.PETUI_USER_DATA?.trim()
+  ? path.resolve(process.env.PETUI_USER_DATA.trim())
+  : path.resolve(here, '..', '.userdata');
+try {
+  fs.mkdirSync(userDataDir, { recursive: true });
+  app.setPath('userData', userDataDir);
+} catch (error) {
+  console.error('设置 userData 失败', error);
+}
+// petd 的 home 同样避开 %APPDATA%（Electron 进程在那边写文件会被安全软件拦），
+// 默认放到项目根目录的 .petd-home；第一次启动会把旧 %APPDATA% 数据迁移过来。
+if (!process.env.PETD_HOME?.trim()) {
+  process.env.PETD_HOME = path.resolve(here, '..', '..', '..', '.petd-home');
+}
+try {
+  fs.mkdirSync(process.env.PETD_HOME, { recursive: true });
+} catch (error) {
+  console.error('创建 petd home 失败', error);
+}
 let mainWindow;
 let petWindow;
 let approvalWindow;
@@ -23,10 +47,89 @@ let petDrag;
 let petHitRegions;
 let petHitTimer;
 let petMouseIgnored;
+/** 由本应用启动的 petd 子进程（外部已在跑时为 undefined） */
+let petdChild;
+let petdChildExited = false;
 function petdHome() {
   if (process.env.PETD_HOME?.trim()) return path.resolve(process.env.PETD_HOME);
   const base = process.env.APPDATA?.trim() || path.join(os.homedir(), 'AppData', 'Roaming');
   return path.join(base, 'dayu-pet', 'petd');
+}
+function petdEntry() {
+  return path.resolve(here, '../../petd/dist/index.js');
+}
+/** 首次切到项目内 petd home 时，把旧 %APPDATA%\dayu-pet\petd 的数据搬过来（跳过语音缓存） */
+function migrateLegacyPetdHome() {
+  const target = petdHome();
+  const base = process.env.APPDATA?.trim() || path.join(os.homedir(), 'AppData', 'Roaming');
+  const source = path.join(base, 'dayu-pet', 'petd');
+  try {
+    if (path.resolve(source) === path.resolve(target)) return;
+    if (fs.existsSync(path.join(target, 'config.json'))) return;
+    if (!fs.existsSync(path.join(source, 'config.json'))) return;
+    fs.cpSync(source, target, {
+      recursive: true,
+      filter: (src) => !/[\\/]voice-cache([\\/]|$)/.test(src) && !/[\\/]gateway\.json$/.test(src),
+    });
+  } catch (error) {
+    console.error('迁移旧 petd 数据失败', error);
+  }
+}
+/** 探测 127.0.0.1:port 是否有 petd 在监听 */
+function petdPortAlive(port) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: '127.0.0.1', port, timeout: 800 });
+    let settled = false;
+    const done = (value) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(value);
+    };
+    socket.once('connect', () => done(true));
+    socket.once('error', () => done(false));
+    socket.once('timeout', () => done(false));
+  });
+}
+/**
+ * 确保 petd 后端在跑：优先复用已在监听的实例；否则用 Electron 自带的 Node
+ * （ELECTRON_RUN_AS_NODE）在隐藏窗口里启动 apps/petd/dist/index.js。
+ * 这样启动桌宠不需要 cmd/pnpm，也不会弹控制台窗口。
+ */
+async function ensurePetd() {
+  migrateLegacyPetdHome();
+  const logPath = path.join(petdHome(), 'launcher.log');
+  const log = (msg) => { try { fs.appendFileSync(logPath, `${new Date().toISOString()} ${msg}\n`); } catch { /* ignore */ } };
+  try {
+    const file = path.join(petdHome(), 'gateway.json');
+    if (fs.existsSync(file)) {
+      const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (record && Number.isInteger(record.port) && record.port > 0 && await petdPortAlive(record.port)) {
+        log(`reuse running petd on ${record.port}`);
+        return 'reused';
+      }
+      fs.rmSync(file, { force: true });
+    }
+  } catch { /* 旧文件坏了就删掉重来 */ }
+  const entry = petdEntry();
+  if (!fs.existsSync(entry)) { log(`missing entry ${entry}`); return 'missing'; }
+  log(`spawn ${entry} with ${process.execPath}`);
+  petdChild = spawn(process.execPath, [entry], {
+    cwd: path.dirname(path.dirname(entry)),
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    windowsHide: true,
+    stdio: ['ignore', 'ignore', 'ignore'],
+  });
+  petdChildExited = false;
+  petdChild.on('exit', (code, signal) => { log(`petd exited code=${code} signal=${signal}`); petdChildExited = true; petdChild = undefined; });
+  petdChild.on('error', (error) => { log(`petd spawn error ${error.message}`); petdChildExited = true; petdChild = undefined; });
+  return 'spawned';
+}
+function stopOwnPetd() {
+  if (!petdChild) return;
+  const child = petdChild;
+  petdChild = undefined;
+  try { child.kill(); } catch { /* ignore */ }
 }
 function resolveBlobPath(name) {
   if (!memoryWorkspace || typeof name !== 'string' || name === '' || path.basename(name) !== name) throw new Error('附件路径无效');
@@ -87,6 +190,13 @@ ipcMain.handle('game:read-capture', (_event, filePath) => {
   const image = nativeImage.createFromPath(resolved);
   if (image.isEmpty()) throw new Error('无法读取游戏截图');
   return image.toDataURL();
+});
+ipcMain.handle('system:idle-seconds', () => {
+  try {
+    return powerMonitor.getSystemIdleTime();
+  } catch {
+    return -1;
+  }
 });
 ipcMain.handle('pet:show-chat', () => { mainWindow?.show(); mainWindow?.focus(); });
 ipcMain.handle('pet:approval-open', (event) => {
@@ -238,6 +348,9 @@ function createWindow() {
     title: '大肥鱼桌宠', backgroundColor: '#f7f5f1',
     webPreferences: { preload: path.join(here, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false },
   });
+  // 确保主窗一定出现在主屏内（避免历史/系统窗口位置把它放到屏幕外）。
+  mainWindow.center();
+  mainWindow.show();
   if (process.env.VITE_DEV_SERVER_URL) void mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
   else void mainWindow.loadFile(path.join(here, '../dist/index.html'));
   petWindow = new BrowserWindow({
@@ -267,5 +380,24 @@ function createPetWindow() {
   petWindow.on('closed', () => { endPetDrag(); if (petHitTimer) clearInterval(petHitTimer); petHitTimer = undefined; petHitRegions = undefined; petMouseIgnored = undefined; petWindow = undefined; });
   startPetHitLoop();
 }
-app.whenReady().then(createWindow);
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.show();
+    mainWindow.focus();
+  });
+  app.whenReady().then(async () => {
+    // 先确保后端在跑（已运行则复用），再开窗；全程无控制台窗口。
+    try {
+      await ensurePetd();
+    } catch (error) {
+      console.error('petd 启动失败', error);
+    }
+    createWindow();
+  });
+  app.on('before-quit', () => { stopOwnPetd(); });
+}
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

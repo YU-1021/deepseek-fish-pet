@@ -9,6 +9,9 @@ import { DshApprovalOverlay } from './dsh-panel';
 import './voice-chat.css';
 import { ApprovalCoordinator, ApprovalOverlay } from './hooks-panel';
 import { useMoodNumberPreference, useMoodState } from './mood';
+import type { MoodState } from './mood';
+import { SELF_UPDATE_REASON, canSelfUpdate, inActiveWindow, loadSelfUpdateState, saveSelfUpdateState, useAutonomousConfig } from './autonomous';
+import { useSilentMode } from './quiet';
 import { MemoryPanel, uploadAttachmentFile } from './memory-panel';
 import type { QueuedAttachment } from './memory-panel';
 import { t } from './i18n';
@@ -32,6 +35,29 @@ const pokeReactions = [
   { en: 'You worked hard today... n-not that I care.', zh: '你今天很努力……才、才不是关心你呢。' },
   { en: 'Poke me again and I will get angry!', zh: '再戳我我可要生气了！' },
 ];
+/** 好感档位高时用的戳一戳台词（从 mood.poke 返回的快照里取档位）。 */
+const closePokeReactions = [
+  { en: 'Hehe, I like it when you are around.', zh: '嘿嘿，喜欢你在旁边。' },
+  { en: 'Poke me again and I will stick to you.', zh: '再戳、再戳我就赖上你了。' },
+  { en: 'You spoil me...', zh: '被你惯坏了啦……' },
+];
+/** 心情档位低时用的戳一戳台词。 */
+const lowMoodPokeReactions = [
+  { en: 'Mn... let me stay quiet for a bit.', zh: '唔……让我安静一会儿。' },
+  { en: 'Not really in the mood... but you can stay.', zh: '没什么心情……你待着也行。' },
+  { en: 'Sigh... you are still here.', zh: '唉……还在啊。' },
+];
+function pickPokeReaction(state: MoodState | null) {
+  const affection = state?.tiers.affection ?? '';
+  if (affection.includes('黏') || affection.includes('亲近')) {
+    return closePokeReactions[Math.floor(Math.random() * closePokeReactions.length)];
+  }
+  const mood = state?.tiers.mood ?? '';
+  if (mood.includes('低落') || mood.includes('闷')) {
+    return lowMoodPokeReactions[Math.floor(Math.random() * lowMoodPokeReactions.length)];
+  }
+  return pokeReactions[Math.floor(Math.random() * pokeReactions.length)];
+}
 const friendlyError = (error: any) => {
   const code = String(error?.code ?? '');
   const known: Record<string, string> = {
@@ -235,7 +261,13 @@ export function App() {
 }
 
 function PetOverlay() {
-  const { enabled } = useMoodState();
+  const { enabled, applySnapshot } = useMoodState();
+  const [autonomous] = useAutonomousConfig();
+  const [silent] = useSilentMode();
+  const silentRef = useRef(silent);
+  useEffect(() => { silentRef.current = silent; }, [silent]);
+  const autonomousRef = useRef(autonomous);
+  useEffect(() => { autonomousRef.current = autonomous; }, [autonomous]);
   const bounceTimer = useRef<number | undefined>(undefined);
   const reactionTimer = useRef<number | undefined>(undefined);
   const petFloat = useRef<HTMLDivElement | null>(null);
@@ -424,6 +456,8 @@ function PetOverlay() {
         return;
       }
       if (frame.event !== 'presence.activity' || frame.data?.quiet !== true) return;
+      // 前端自己的自主活动时间窗：窗外即使后端广播了也不播动画。
+      if (!inActiveWindow(autonomousRef.current)) return;
       const kind = String(frame.data.kind ?? 'idle');
       if (!['groom', 'stretch', 'window', 'nap', 'tidy', 'idle'].includes(kind)) return;
       queuedPresence.current = { id: String(frame.data.id ?? Date.now()), kind };
@@ -438,17 +472,77 @@ function PetOverlay() {
       speechMotionQueue.current = [];
     };
   }, []);
-  async function poke() {
-    if (enabled !== true) return;
+  // 「没事干」时自我更新：时间窗内 + 系统闲置够久 + 聊天也没动静 → 让 AI 复盘并微调人格外圈。
+  useEffect(() => {
+    let cancelled = false;
+    let running = false;
+    async function tick() {
+      if (cancelled || running) return;
+      const config = autonomousRef.current;
+      if (document.visibilityState !== 'visible') return;
+      if (!canSelfUpdate(config, loadSelfUpdateState()).ok) return;
+      if (Date.now() - lastInteractionAt.current < config.selfUpdate.idleMinutes * 60_000) return;
+      let idleSeconds = -1;
+      try {
+        idleSeconds = (await window.petdBootstrap?.readSystemIdleSeconds?.()) ?? -1;
+      } catch {
+        idleSeconds = -1;
+      }
+      if (cancelled || idleSeconds < 0 || idleSeconds < config.selfUpdate.idleMinutes * 60) return;
+      const now = Date.now();
+      const current = loadSelfUpdateState(now);
+      if (!canSelfUpdate(config, current, now).ok) return;
+      running = true;
+      // 先占坑再请求：避免下一次 tick 重复触发；失败也会冷却，防止刷 token。
+      saveSelfUpdateState({ ...current, lastAt: now, count: current.count + 1, lastResult: null, lastError: null });
+      try {
+        const result = await request('persona.evolve', { reason: SELF_UPDATE_REASON }, 120_000);
+        if (cancelled) return;
+        const changed = Boolean(result?.changed);
+        const applied = Array.isArray(result?.applied) ? result.applied as string[] : [];
+        saveSelfUpdateState({
+          ...loadSelfUpdateState(now),
+          lastResult: { changed, reason: String(result?.reason ?? ''), applied },
+          lastError: null,
+        });
+        if (changed && !silentRef.current) {
+          setReaction({ en: 'I quietly updated myself a little...', zh: '悄悄更新了一下自己…' });
+          if (reactionTimer.current) window.clearTimeout(reactionTimer.current);
+          reactionTimer.current = window.setTimeout(() => setReaction(null), 4000);
+        }
+      } catch (error) {
+        if (cancelled) return;
+        saveSelfUpdateState({ ...loadSelfUpdateState(now), lastError: error instanceof Error ? error.message : String(error) });
+      } finally {
+        running = false;
+      }
+    }
+    const timer = window.setInterval(() => { void tick(); }, 60_000);
+    const first = window.setTimeout(() => { void tick(); }, 20_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.clearTimeout(first);
+    };
+  }, []);
+  async function poke(): Promise<MoodState | null> {
+    if (enabled !== true) return null;
     try {
-      await request('mood.poke', {});
-    } catch { /* pet window keeps the interaction quiet when petd is offline */ }
+      const snapshot = (await request('mood.poke', {})) as MoodState;
+      applySnapshot(snapshot);
+      return snapshot;
+    } catch {
+      return null; /* pet window keeps the interaction quiet when petd is offline */
+    }
   }
-  function playClickFeedback() {
+  function playClickFeedback(snapshot: MoodState | null) {
     clearSpeechMotions();
-    setReaction(pokeReactions[Math.floor(Math.random() * pokeReactions.length)]);
-    if (reactionTimer.current) window.clearTimeout(reactionTimer.current);
-    reactionTimer.current = window.setTimeout(() => setReaction(null), 6000);
+    // 静默模式：动作照做，但不弹气泡、不发声。
+    if (!silent) {
+      setReaction(pickPokeReaction(snapshot));
+      if (reactionTimer.current) window.clearTimeout(reactionTimer.current);
+      reactionTimer.current = window.setTimeout(() => setReaction(null), 6000);
+    }
     const pet = petFloat.current;
     if (pet) {
       pet.classList.remove('pet-bounce');
@@ -457,13 +551,17 @@ function PetOverlay() {
     }
     if (bounceTimer.current) window.clearTimeout(bounceTimer.current);
     bounceTimer.current = window.setTimeout(() => pet?.classList.remove('pet-bounce'), 600);
+    if (silent) return;
     try {
       clickAudio.current ??= new Audio(clickDuck);
       clickAudio.current.volume = 0.5;
       clickAudio.current.currentTime = 0;
       void clickAudio.current.play().catch(() => {});
     } catch { /* audio unavailable: keep the animation */ }
-    if (enabled === true) void poke();
+  }
+  async function handlePokeClick() {
+    // 先拿 mood.poke 的返回快照，再用快照里的档位决定这次小反馈的台词。
+    playClickFeedback(await poke());
   }
   function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
     if (event.button !== 0) return;
@@ -490,7 +588,7 @@ function PetOverlay() {
     pointerMoved.current = false;
     try { event.currentTarget.releasePointerCapture(event.pointerId); } catch { /* capture may already be released */ }
     void window.petdBootstrap?.endDrag();
-    if (!moved) playClickFeedback();
+    if (!moved) void handlePokeClick();
   }
   function onPointerCancel(event: ReactPointerEvent<HTMLDivElement>) {
     if (pointerStart.current?.id !== event.pointerId) return;

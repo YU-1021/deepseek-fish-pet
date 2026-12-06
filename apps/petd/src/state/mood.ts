@@ -239,9 +239,7 @@ export class MoodStore {
     return next;
   }
 
-  current(): MoodSnapshot {
-    const loaded = this.read();
-    const state = loaded ? this.applyDecay(loaded.state, loaded.history) : this.ensure();
+  private snapshotOf(state: MoodState): MoodSnapshot {
     return {
       mood: state.mood,
       affection: state.affection,
@@ -254,6 +252,12 @@ export class MoodStore {
         energy: tierOf('energy', state.energy),
       },
     };
+  }
+
+  current(): MoodSnapshot {
+    const loaded = this.read();
+    const state = loaded ? this.applyDecay(loaded.state, loaded.history) : this.ensure();
+    return this.snapshotOf(state);
   }
 
   /** 增减数值（可正可负），返回实际变化；0 变化时不写盘 */
@@ -286,18 +290,31 @@ export class MoodStore {
     return { state, applied };
   }
 
-  /** 被戳/摸一下：心情 +1、好感 +0.5（上限都受 clamp 约束） */
-  poke(): MoodSnapshot {
+  /**
+   * 被戳/摸一下：心情 +1、好感 +0.5（上限都受 clamp 约束）。
+   * 返回最新快照和本次实际生效的变化，调用方（gateway）要把 applied 带进 mood.changed。
+   */
+  poke(): { snapshot: MoodSnapshot; applied: MoodEntry[] } {
     const loaded = this.read();
-    let count = 0;
-    if (loaded) {
-      const decayed = this.applyDecay(loaded.state, loaded.history);
-      decayed.pokes = Math.max(0, decayed.pokes) + 1;
-      count = decayed.pokes;
-      this.write(decayed, loaded.history);
+    const state: MoodState = loaded ? this.applyDecay(loaded.state, loaded.history) : this.ensure();
+    const history = loaded ? loaded.history : [];
+    const now = this.now();
+    state.pokes = Math.max(0, state.pokes) + 1;
+    const reason = `被戳了第 ${state.pokes} 次`;
+    const applied: MoodEntry[] = [];
+    for (const [key, delta] of [['mood', 1], ['affection', 0.5]] as Array<[MoodKey, number]>) {
+      const from = state[key];
+      const to = clampValue(from + delta);
+      const real = Math.round((to - from) * 10) / 10;
+      if (real === 0) continue;
+      state[key] = to;
+      const entry: MoodEntry = { ts: now, key, from, to, delta: real, reason, source: 'poke' };
+      history.push(entry);
+      applied.push(entry);
     }
-    this.adjust({ mood: 1, affection: 0.5 }, { reason: count > 0 ? `被戳了第 ${count} 次` : '被戳了一下', source: 'poke' });
-    return this.current();
+    state.updatedAt = now;
+    this.write(state, history);
+    return { snapshot: this.snapshotOf(state), applied };
   }
 
   history(limit = 20): MoodEntry[] {

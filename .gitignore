@@ -48,3 +48,9 @@ __pycache__/
 
 # Coopanion 桌宠（独立 git 仓库，源码从 GitHub clone，不入本库）
 /Coopanion/
+
+# Electron local profile (userData 放到项目内，绕开 %APPDATA% 拦截)
+.userdata/
+
+# petd 本地 home（Electron 启动时用，绕开 %APPDATA% 拦截）
+.petd-home/

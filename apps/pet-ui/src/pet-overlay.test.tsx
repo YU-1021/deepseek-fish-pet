@@ -19,7 +19,7 @@ function pointerDown(target: Element, pointerId = 1, clientX = 20, clientY = 20)
 function pointerUp(target: Element, pointerId = 1, clientX = 20, clientY = 20) { fireEvent.pointerUp(target, { button: 0, pointerId, clientX, clientY }); }
 
 beforeEach(() => {
-  cleanup(); localStorage.clear(); mocks.events.clear(); mocks.showChat.mockReset(); mocks.showPetMenu.mockReset(); mocks.startDrag.mockReset(); mocks.endDrag.mockReset(); mocks.request.mockReset();
+  cleanup(); localStorage.clear(); localStorage.setItem('pet-ui.silent-mode', 'false'); mocks.events.clear(); mocks.showChat.mockReset(); mocks.showPetMenu.mockReset(); mocks.startDrag.mockReset(); mocks.endDrag.mockReset(); mocks.request.mockReset();
   mocks.audioPlay.mockReset().mockResolvedValue(undefined);
   vi.stubGlobal('Audio', class { currentTime = 0; volume = 1; play = mocks.audioPlay; });
   mocks.moodEnabled = true;
@@ -56,6 +56,40 @@ describe('PetOverlay mood interaction', () => {
     expect(reflow).toHaveBeenCalledTimes(1);
     expect(pet.querySelector('.pet-face, .pet-mood-rings, .pet-heart, .pet-hint')).toBeNull();
     expect(pet.querySelector('.pet-reply-bubble')).toBeTruthy();
+  });
+
+  it('defaults to silent mode: still pokes and bounces, but no sound or bubble', async () => {
+    localStorage.clear();
+    render(<App/>);
+    await screen.findByLabelText('蓝色大肥鱼女仆，待机呼吸动画');
+    const pet = screen.getByTitle('点一下戳戳 · 拖动移动 · 右键菜单');
+    const artwork = pet.querySelector('.pet-float')!;
+    const reflow = vi.fn(() => 110);
+    Object.defineProperty(artwork, 'offsetWidth', { configurable: true, get: reflow });
+    pointerDown(artwork); pointerUp(artwork);
+    await waitFor(() => expect(mocks.request).toHaveBeenCalledWith('mood.poke', {}), { timeout: 1000 });
+    await new Promise((resolve) => window.setTimeout(resolve, 300));
+    expect(pet.querySelector('.pet-bounce')).toBeTruthy();
+    expect(pet.querySelector('.pet-reply-bubble')).toBeNull();
+    expect(mocks.audioPlay).not.toHaveBeenCalled();
+  });
+
+  it('uses the mood.poke snapshot tiers to pick the reaction line', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    mocks.request.mockImplementation(async (method: string) => {
+      if (method === 'mood.status') return { enabled: true, state: snapshot };
+      if (method === 'mood.history') return { entries: [] };
+      if (method === 'mood.poke') return { ...snapshot, pokes: 4, tiers: { ...snapshot.tiers, mood: '很低落', affection: '还生疏' } };
+      return {};
+    });
+    render(<App/>);
+    await screen.findByLabelText('蓝色大肥鱼女仆，待机呼吸动画');
+    const pet = screen.getByTitle('点一下戳戳 · 拖动移动 · 右键菜单');
+    const artwork = pet.querySelector('.pet-float')!;
+    Object.defineProperty(artwork, 'offsetWidth', { configurable: true, get: () => 110 });
+    pointerDown(artwork); pointerUp(artwork);
+    expect(await screen.findByText('唔……让我安静一会儿。')).toBeTruthy();
+    expect(screen.getByText('Mn... let me stay quiet for a bit.')).toBeTruthy();
   });
 
   it('keeps double-click on the pet and does not open chat', async () => {

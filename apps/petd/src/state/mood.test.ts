@@ -54,14 +54,31 @@ test('adjust 增减并钳制在 0–100，写历史；无实际变化不写', ()
 test('poke 递增被戳次数，心情 +1、好感 +0.5，且持久化', () => {
   const { store } = harness();
   store.ensure();
-  const first = store.poke();
+  const firstResult = store.poke();
+  const first = firstResult.snapshot;
   assert.equal(first.pokes, 1);
   assert.equal(first.mood, 71);
   assert.equal(first.affection, 30.5);
+  assert.equal(firstResult.applied.length, 2);
+  assert.ok(firstResult.applied.every((e) => e.source === 'poke'));
+  assert.ok(firstResult.applied.every((e) => e.reason === '被戳了第 1 次'));
+  assert.ok(firstResult.applied.some((e) => e.key === 'mood' && e.delta === 1 && e.from === 70 && e.to === 71));
+  assert.ok(firstResult.applied.some((e) => e.key === 'affection' && e.delta === 0.5 && e.from === 30 && e.to === 30.5));
   const second = store.poke();
-  assert.equal(second.pokes, 2);
-  assert.equal(second.mood, 72);
-  assert.equal(second.affection, 31);
+  assert.equal(second.snapshot.pokes, 2);
+  assert.equal(second.snapshot.mood, 72);
+  assert.equal(second.snapshot.affection, 31);
+});
+
+test('poke 在两值都到上限时不再产生变化，但被戳次数仍然累加', () => {
+  const { store } = harness();
+  store.ensure();
+  store.adjust({ mood: 100, affection: 100 }, { reason: '先拉满' });
+  const result = store.poke();
+  assert.equal(result.applied.length, 0);
+  assert.equal(result.snapshot.mood, 100);
+  assert.equal(result.snapshot.affection, 100);
+  assert.equal(result.snapshot.pokes, 1);
 });
 
 test('离线若干小时：心情回落、精力恢复（上限 100），并记 system 历史', () => {

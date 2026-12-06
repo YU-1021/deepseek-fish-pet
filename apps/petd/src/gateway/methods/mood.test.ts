@@ -111,13 +111,29 @@ test('adjust 修改数值、记历史并发 mood.changed；无变化不发事件
   assert.equal(h.events.filter((e) => e.event === 'mood.changed').length, 1);
 });
 
-test('poke 增心情/好感并发事件', async () => {
+test('poke 增心情/好感并发事件（applied 带本次变化明细）', async () => {
   const h = harness();
   const snap = (await call(h, 'mood.poke', {})) as { pokes: number; mood: number; affection: number };
   assert.equal(snap.pokes, 1);
   assert.equal(snap.mood, 71);
   assert.equal(snap.affection, 30.5);
-  assert.equal(h.events.filter((e) => e.event === 'mood.changed').length, 1);
+  const events = h.events.filter((e) => e.event === 'mood.changed');
+  assert.equal(events.length, 1);
+  const data = events[0]!.data as {
+    state: { pokes: number; mood: number };
+    applied: Array<{ key: string; delta: number; source: string; reason: string }>;
+    source: string;
+    reason: string;
+  };
+  assert.equal(data.state.pokes, 1);
+  assert.equal(data.state.mood, 71);
+  assert.equal(data.applied.length, 2);
+  assert.ok(data.applied.every((e) => e.source === 'poke'));
+  assert.ok(data.applied.every((e) => e.reason === '被戳了第 1 次'));
+  assert.ok(data.applied.some((e) => e.key === 'mood' && e.delta === 1));
+  assert.ok(data.applied.some((e) => e.key === 'affection' && e.delta === 0.5));
+  assert.equal(data.source, 'poke');
+  assert.equal(data.reason, '被戳了第 1 次');
 });
 
 test('evaluate 用最近对话让模型给分并应用；事件带 source=llm', async () => {
