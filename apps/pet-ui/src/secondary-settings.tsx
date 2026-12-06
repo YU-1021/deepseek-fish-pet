@@ -9,6 +9,8 @@ import { AgentAuditSettingsPanel } from './agent-audit-panel';
 import { DshSettingsPanel } from './dsh-panel';
 import { LearningSettingsPanel } from './learning-panel';
 import { GameSettingsPanel } from './game-panel';
+import { InitiativeSettingsPanel } from './initiative-panel';
+import { AutonomySettingsPanel } from './autonomy-panel';
 
 export function SecondarySettingsPanels({ config }: { config: any }) {
   return <>
@@ -23,5 +25,7 @@ export function SecondarySettingsPanels({ config }: { config: any }) {
     <DshSettingsPanel config={config.dsh}/>
     <LearningSettingsPanel config={config.learning}/>
     <GameSettingsPanel config={config.game}/>
+    <InitiativeSettingsPanel config={config.initiative}/>
+    <AutonomySettingsPanel config={config.autonomy}/>
   </>;
 }

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
-import { Activity, BookOpen, Bot, MessageCircle, Package, Paperclip, PawPrint, Plus, Send, Settings2, Sparkles, Volume2, VolumeX, Wifi, WifiOff, X } from 'lucide-react';
+import { Activity, BookOpen, Bot, MessageCircle, Package, Paperclip, PawPrint, Send, Settings2, Sparkles, Volume2, VolumeX, Wifi, WifiOff, X } from 'lucide-react';
 import { request, subscribeEvents, usePetdStatus } from './petd';
 import { MoodSettingsPanel } from './mood-panel';
 import { ReminderCoordinator } from './reminder-panel';
@@ -14,6 +14,8 @@ import type { QueuedAttachment } from './memory-panel';
 import { t } from './i18n';
 import { SkillsSettingsPanel } from './skills-panel';
 import { SecondarySettingsPanels } from './secondary-settings';
+import { classifyMoodMotion, classifyPetMotion, splitAssistantSentences } from './pet-motion';
+import type { PetMotion } from './pet-motion';
 import fishIdle from './assets/fish-idle.webm';
 import clickDuck from './assets/click-duck.wav';
 
@@ -50,7 +52,6 @@ export function App() {
   const status = usePetdStatus();
   const [showMoodValues, setShowMoodValues] = useMoodNumberPreference();
   const [view, setView] = useState<View>('chat');
-  const [sessions, setSessions] = useState<Session[]>([]);
   const [activeId, setActiveId] = useState('');
   const [messages, setMessages] = useState<Message[]>([]);
   const [messageWindowOffset, setMessageWindowOffset] = useState(0);
@@ -94,14 +95,12 @@ export function App() {
   if (new URLSearchParams(window.location.search).has('pet')) return <PetOverlay />;
   if (new URLSearchParams(window.location.search).has('approval')) return <div className="approval-window-root"><ApprovalOverlay/><CuaPermissionOverlay/><DshApprovalOverlay/></div>;
 
-  async function loadSessions(preferred?: string) {
-    const result = await request('session.list', {}) as { sessions: Session[] };
-    setSessions(result.sessions);
-    const chosen = preferred || activeId || result.sessions[0]?.id;
-    if (chosen && result.sessions.some((s) => s.id === chosen)) setActiveId(chosen);
-    else if (!result.sessions.length) { setActiveId(''); setMessages([]); }
+  // 只有一份对话：连接后取「主会话」，不再维护会话列表
+  async function loadMainSession() {
+    const result = await request('session.main', {}) as { session: Session };
+    setActiveId(result.session.id);
   }
-  useEffect(() => { if (status.state === 'connected') void loadSessions().catch((e) => setError(friendlyError(e))); }, [status.state]);
+  useEffect(() => { if (status.state === 'connected') void loadMainSession().catch((e) => setError(friendlyError(e))); }, [status.state]);
   useEffect(() => {
     if (!activeId || status.state !== 'connected') return;
     let live = true;
@@ -110,8 +109,9 @@ export function App() {
   }, [activeId, status.state]);
   useEffect(() => { const unsubscribe = subscribeEvents((frame) => {
     const data = frame.data as any;
-    if (frame.event === 'session.updated') void loadSessions().catch(() => {});
-    if (frame.event === 'session.deleted') { setSessions((items) => items.filter((s) => s.id !== data?.sessionId)); if (data?.sessionId === activeId) { setActiveId(''); setMessages([]); } }
+    if (frame.event === 'session.deleted' && data?.sessionId === activeId) {
+      setActiveId(''); setMessages([]); void loadMainSession().catch(() => {});
+    }
     if ((frame.event === 'chat.user_message' || frame.event === 'chat.assistant_message') && data?.sessionId === activeId && data.message) {
       setMessages((items) => [...items, data.message]);
       if (frame.event === 'chat.user_message' && Array.isArray(data.attachments) && data.attachments.length) setMessageAttachments((items) => ({ ...items, [`${data.sessionId}:${data.message.ts}`]: data.attachments }));
@@ -150,7 +150,7 @@ export function App() {
     event?.preventDefault(); const text = draft.trim(); if (!text || sending) return;
     setDraft(''); setError(''); setToolActivities([]); setSending(true);
     const queued = pendingAttachments;
-    try { const result = await request('chat.send', { ...(activeId ? { sessionId: activeId } : {}), text, ...(queued.length ? { attachments: queued.map((item) => item.handle) } : []) }); setActiveId(result.session.id); if (result.speech?.audioBase64) playSpeech(result.speech, `auto:${result.speech.id}`); if (queued.length) { setMessageAttachments((items) => ({ ...items, [`${result.session.id}:${result.userMessage.ts}`]: result.attachments ?? queued })); setPendingAttachments([]); } await loadSessions(result.session.id); const latest = await request('session.get', { sessionId: result.session.id }); setMessages(latest.session.messages); }
+    try { const result = await request('chat.send', { ...(activeId ? { sessionId: activeId } : {}), text, ...(queued.length ? { attachments: queued.map((item) => item.handle) } : []) }); setActiveId(result.session.id); if (result.speech?.audioBase64) playSpeech(result.speech, `auto:${result.speech.id}`); if (queued.length) { setMessageAttachments((items) => ({ ...items, [`${result.session.id}:${result.userMessage.ts}`]: result.attachments ?? queued })); setPendingAttachments([]); } const latest = await request('session.get', { sessionId: result.session.id }); setMessages(latest.session.messages); }
     catch (e) { setDraft(text); setError(friendlyError(e)); } finally { setSending(false); }
   }
   async function uploadChatFiles(files: FileList | null) {
@@ -209,7 +209,6 @@ export function App() {
     setSpeechNotice(''); setSpeechRetryReady(false); setSpeechActive(true);
     void audio.play().catch(() => { setSpeechNotice('播放仍被系统拦截，请再点一次。'); setSpeechRetryReady(true); setSpeechActive(false); });
   }
-  async function newChat() { try { const s = await request('session.create', {}); setSessions((items) => [s, ...items]); setActiveId(s.id); setMessages([]); setToolActivities([]); setView('chat'); setError(''); } catch (e) { setError(friendlyError(e)); } }
   async function refreshPersona() { const snapshot = await request('persona.get', {}); setPersona(snapshot); setPersonaDraft(Object.fromEntries(snapshot.sections.map((s: any) => [s.key, s.content]))); }
   async function openView(next: View) { setView(next); setError(''); try { if (next === 'persona') { await refreshPersona(); const h = await request('persona.history', { limit: 20 }); setPersonaHistory(h.revisions); } if (next === 'settings' || next === 'skills') setConfig(await request('config.get', {})); } catch (e) { setError(friendlyError(e)); } }
   async function savePersona() { if (!persona) return; const changes = Object.fromEntries(Object.entries(personaDraft).filter(([key, value]) => value !== persona.sections.find((s: any) => s.key === key)?.content)); if (!Object.keys(changes).length) { setPersonaEditing(false); return; } setPersonaSaving(true); setError(''); try { await request('persona.patch', { sections: changes, reason: '通过 pet-ui 编辑', expectedVersion: persona.version }); await refreshPersona(); setPersonaEditing(false); const h = await request('persona.history', { limit: 20 }); setPersonaHistory(h.revisions); } catch (e) { setError(friendlyError(e)); if ((e as any)?.code === 'E_CONFLICT') await refreshPersona().catch(() => {}); } finally { setPersonaSaving(false); } }
@@ -222,10 +221,10 @@ export function App() {
     <ReminderCoordinator/>
     <aside className="rail"><div className="brand"><PawPrint size={22}/></div><button className={`rail-button ${view === 'chat' ? 'active' : ''}`} onClick={() => setView('chat')} title="对话"><MessageCircle/></button><button className={`rail-button ${view === 'persona' ? 'active' : ''}`} onClick={() => void openView('persona')} title="人格"><Sparkles/></button><button className={`rail-button ${view === 'memory' ? 'active' : ''}`} onClick={() => setView('memory')} title="记忆"><BookOpen/></button><button className={`rail-button ${view === 'skills' ? 'active' : ''}`} onClick={() => void openView('skills')} title="技能与插件"><Package/></button><button className={`rail-button ${view === 'settings' ? 'active' : ''}`} onClick={() => void openView('settings')} title="设置"><Settings2/></button><div className="rail-bottom"><Bot/></div></aside>
     {view === 'memory' ? <MemoryPanel connected={status.state === 'connected'} onUseAttachment={(attachment) => { if (pendingAttachments.some((item) => item.handle === attachment.handle)) { setView('chat'); return true; } if (pendingAttachments.length >= 10) return false; setPendingAttachments((items) => [...items, attachment]); setView('chat'); return true; }} onRemoveAttachment={(handle) => setPendingAttachments((items) => items.filter((item) => item.handle !== handle))} /> : <>
-    <section className="conversation-list"><div className="list-head"><div><span className="eyebrow">PET COMPANION</span><h1>{view === 'chat' ? '对话' : view === 'persona' ? '人格' : view === 'skills' ? '技能与插件' : '设置'}</h1></div>{view === 'chat' && <button className="new-chat" onClick={() => void newChat()} title="新建对话"><Plus size={18}/></button>}</div>
-      {view === 'chat' ? <><div className="search">⌕　最近的对话</div><div className="section-label">最近</div>{sessions.map((s) => <button key={s.id} className={`session ${s.id === activeId ? 'selected' : ''}`} onClick={() => { setActiveId(s.id); setToolActivities([]); setError(''); }}><span className="session-dot">✦</span><div><strong>{s.title || '新的对话'}</strong><small>{new Date(s.updatedAt).toLocaleDateString()}　{s.messageCount} 条消息</small></div></button>)}{!sessions.length && <p className="empty-list">还没有对话，点击上方 ＋ 开始聊天。</p>}</> : <div className="sidebar-note"><span>✧</span><p>{view === 'persona' ? '一起慢慢写下，小鱼的样子。' : view === 'skills' ? '让小鱼掌握更多做事方法。' : '让桌面伙伴住得舒服一点。'}</p></div>}
+    <section className="conversation-list"><div className="list-head"><div><span className="eyebrow">PET COMPANION</span><h1>{view === 'chat' ? '对话' : view === 'persona' ? '人格' : view === 'skills' ? '技能与插件' : '设置'}</h1></div></div>
+      {view === 'chat' ? <><div className="search">⌕　和小鱼</div><div className="section-label">当前对话</div><button className="session selected" onClick={() => setView('chat')}><span className="session-dot">✦</span><div><strong>小鱼</strong><small>{messages.length} 条消息　一直在这</small></div></button><p className="empty-list">只有这一份对话；她主动说的话也会出现在这里。</p></> : <div className="sidebar-note"><span>✧</span><p>{view === 'persona' ? '一起慢慢写下，小鱼的样子。' : view === 'skills' ? '让小鱼掌握更多做事方法。' : '让桌面伙伴住得舒服一点。'}</p></div>}
     </section>
-    <section className={`chat ${speechActive ? 'speaking' : ''}`}><header className="chat-header"><div className="pet-avatar"><video src={fishIdle} autoPlay loop muted playsInline aria-label="蓝色大肥鱼女仆"/><i/></div><div className="chat-title"><strong>{view === 'chat' ? '小鱼' : view === 'persona' ? '小鱼的人格' : view === 'skills' ? '技能与插件' : '偏好设置'}</strong><span>{view === 'chat' ? '你的桌面伙伴' : view === 'persona' ? `人格版本 v${persona?.version ?? '—'}` : view === 'skills' ? '管理可复用技能和本地插件' : 'petd 连接配置'}</span></div><div className="header-actions"><button title="服务状态"><Activity size={17}/></button></div></header>
+    <section className={`chat ${speechActive ? 'speaking' : ''}`}><header className="chat-header"><div className="pet-avatar"><video src={fishIdle} autoPlay loop muted playsInline aria-label="蓝色大肥鱼女仆"/><i/></div><div className="chat-title"><strong>{view === 'chat' ? '小鱼' : view === 'persona' ? '小鱼的人格' : view === 'skills' ? '技能与插件' : '偏好设置'}</strong><span>{view === 'chat' ? '你的桌面伙伴' : view === 'persona' ? `人格版本 v${persona?.version ?? '—'}` : view === 'skills' ? '管理可复用技能和本地插件' : 'petd 连接配置'}</span></div><div className="header-actions"><button type="button" title={status.state === 'connected' ? '服务在线 · 打开设置' : '服务离线 · 打开设置'} aria-label="打开设置" onClick={() => void openView('settings')}><Activity size={17}/></button></div></header>
       {view === 'chat' ? <><div className="messages" ref={scrollRef}><div className="day-divider"><span>对话记录</span></div>{speechNotice && <div className="voice-inline-notice" role="status">{speechNotice}{speechRetryReady && <button onClick={retrySpeech}>继续播放</button>}</div>}{messages.length === 0 && <div className="welcome"><div className="welcome-orb">🐋</div><h2>嗨，回来啦</h2><p>今天想聊点什么？我一直都在。</p></div>}{messageWindowStart > 0 && <button className="message-window-control" onClick={showOlderMessages}>再看前面的 {Math.min(MESSAGE_WINDOW_STEP, messageWindowStart)} 条</button>}{visibleMessages.map((m, localIndex) => { const i = messageWindowStart + localIndex; const speechKey = `${m.ts}-${i}`; return <div className={`message-row ${m.role === 'user' ? 'mine' : ''}`} key={`${m.ts}-${i}`}>{m.role === 'assistant' && <div className="mini-avatar">🐟</div>}<div><div className={`bubble ${m.role}`}>{m.content}</div>{(messageAttachments[`${activeId}:${m.ts}`] ?? []).map((attachment) => <button className="message-attachment" key={attachment.handle} onClick={() => attachment.mime.startsWith('image/') ? void openMessageImage(attachment) : setView('memory')}><Paperclip size={12}/>{attachment.name}</button>)}<div className="message-meta"><time>{m.role === 'assistant' ? '小鱼 · ' : ''}{new Date(m.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>{m.role === 'assistant' && <button className="speech-button" onClick={() => playingSpeechKey === speechKey ? stopSpeech() : void readMessage(m, speechKey)} aria-label={playingSpeechKey === speechKey ? '停止朗读' : '朗读消息'} title={playingSpeechKey === speechKey ? '停止朗读' : '朗读'}>{playingSpeechKey === speechKey ? <VolumeX size={13}/> : <Volume2 size={13}/>} {playingSpeechKey === speechKey ? '停止' : '朗读'}</button>}</div></div></div>; })}{messageWindowEnd < messages.length && <button className="message-window-control newer" onClick={showNewerMessages}>查看较新的消息</button>}{toolActivities.filter((item) => !activeId || item.sessionId === activeId).length > 0 && <details className="tool-activity"><summary>{t('tools.title')} · {toolActivities.filter((item) => !activeId || item.sessionId === activeId).length}</summary>{toolActivities.filter((item) => !activeId || item.sessionId === activeId).map((item) => <article key={`${item.sessionId}:${item.round}:${item.name}:${item.at}`}><div><strong>{item.name === 'ask_dsh' ? t('tools.dsh') : item.name}</strong><span className={item.ok ? 'ok' : 'failed'}>{item.ok ? t('tools.succeeded') : t('tools.failed')}</span></div>{item.name === 'ask_dsh' && <p className="tool-dsh-summary">{item.args.slice(0, 180)} → {item.preview.slice(0, 220)}</p>}<small>第 {item.round} 轮 · {new Date(item.at).toLocaleTimeString()}</small>{item.name !== 'ask_dsh' && item.args && <pre>{item.args}</pre>}<p>{item.preview}</p></article>)}</details>}{sending && <div className="message-row"><div className="mini-avatar">🐟</div><div className="bubble assistant typing">小鱼正在想…</div></div>}</div>
       <div className="composer-wrap"><form className="composer" onSubmit={sendMessage}><textarea value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={keySend} placeholder="和小鱼说说话…（Enter 发送，Shift+Enter 换行）" rows={2} disabled={status.state !== 'connected' || sending}/>{pendingAttachments.length > 0 && <div className="pending-attachments">{pendingAttachments.map((item) => <span key={item.handle}>{item.name}<button type="button" disabled={sending} onClick={() => setPendingAttachments((items) => items.filter((entry) => entry.handle !== item.handle))} aria-label={`移除 ${item.name}`}><X size={12}/></button></span>)}</div>}<div className="composer-tools"><span>{error && <span className="error-text">{error}</span>}</span><div className="composer-actions"><input ref={fileInput} type="file" multiple hidden onChange={(e) => void uploadChatFiles(e.target.files)}/><button type="button" className="attach-button" onClick={() => fileInput.current?.click()} disabled={uploading || sending || status.state !== 'connected'} title="添加附件"><Paperclip size={15}/></button><button className="send" type="submit" disabled={!draft.trim() || sending || status.state !== 'connected'} aria-label="发送"><Send size={15}/></button></div></div></form><div className="fine-print">{uploading ? '正在上传附件…' : '小鱼可能会犯错，请核对重要信息'}</div></div></> : <div className="messages detail-view">{error && <div className="notice">{error}</div>}{view === 'persona' && persona && <><div className="detail-intro"><div className="welcome-orb">✨</div><h2>{persona.title || '小鱼'}</h2><p>人格版本 v{persona.version} · {new Date(persona.updatedAt).toLocaleString()}</p><div className="persona-actions">{personaEditing ? <><button onClick={() => { setPersonaEditing(false); void refreshPersona(); }}>取消</button><button className="primary-action" disabled={personaSaving} onClick={() => void savePersona()}>{personaSaving ? '保存中…' : '保存修改'}</button></> : <button className="primary-action" onClick={() => setPersonaEditing(true)}>编辑人格</button>}</div></div><div className="persona-content">{persona.preamble && <p>{persona.preamble}</p>}{persona.sections.map((section: any) => <article key={section.key}><div className="section-heading"><h3>{section.heading}</h3><span>{section.locked ? '🔒 已锁定' : section.aiEditable ? '可随相处演化' : '用户专属'}</span></div>{personaEditing ? <textarea className="persona-editor" value={personaDraft[section.key] ?? ''} onChange={(e) => setPersonaDraft({ ...personaDraft, [section.key]: e.target.value })} /> : <p>{section.content || '（尚未填写）'}</p>}{section.aiEditable && <button className="lock-action" onClick={() => void toggleLock(section)}>{section.locked ? '解锁 AI 修改' : '锁定，禁止 AI 修改'}</button>}</article>)}{personaHistory.length > 0 && <article><h3>历史版本</h3>{personaHistory.map((item) => <div className="history-row" key={`${item.version}-${item.ts}`}><span>v{item.version} · {item.actor === 'agent' ? '小鱼演化' : '用户修改'} · {item.reason || '无备注'}</span>{item.version < persona.version && <button onClick={() => void rollbackPersona(item.version)}>回滚到此版本</button>}</div>)}</article>}</div></>}{view === 'skills' && config && <SkillsSettingsPanel config={config}/ >}{view === 'settings' && config && <div className="persona-content"><MoodSettingsPanel config={config} sessionId={activeId} showValues={showMoodValues} onShowValuesChange={setShowMoodValues}/><SecondarySettingsPanels config={config}/><article><div className="section-heading"><h3>petd 服务</h3><span>{status.state === 'connected' ? '● 在线' : '○ 离线'}</span></div><p>版本：{status.version ?? config.version ?? '—'}</p><p>监听地址：{config.gateway?.host ?? '127.0.0.1'}:{status.gatewayPort ?? (config.gateway?.port || '动态端口')}</p><p>日志等级：{config.log?.level ?? '—'}</p></article><article><h3>界面</h3><p>消息与人格数据保存在 petd。此处只展示非敏感配置，不读取或显示 API 密钥。</p></article></div>}{!persona && !config && !error && <div className="detail-intro">正在读取 petd…</div>}</div>}
     </section>
@@ -248,7 +247,45 @@ function PetOverlay() {
   const queuedPresence = useRef<{ id: string; kind: string } | null>(null);
   const presenceTimer = useRef<number | undefined>(undefined);
   const presenceAnimationTimer = useRef<number | undefined>(undefined);
+  const speechMotionQueue = useRef<PetMotion[]>([]);
+  const lastMoodRef = useRef<{ mood: number; affection: number; energy: number } | null>(null);
+  const speechMotionTimer = useRef<number | undefined>(undefined);
+  const speechMotionActive = useRef(false);
+  const [speechMotion, setSpeechMotion] = useState<PetMotion | ''>('');
   const [reaction, setReaction] = useState<{ en: string; zh: string } | null>(null);
+  function clearSpeechMotions() {
+    speechMotionQueue.current = [];
+    speechMotionActive.current = false;
+    if (speechMotionTimer.current) window.clearTimeout(speechMotionTimer.current);
+    speechMotionTimer.current = undefined;
+    setSpeechMotion('');
+  }
+  function playNextSpeechMotion() {
+    if (pointerStart.current || !petFloat.current) {
+      speechMotionTimer.current = window.setTimeout(playNextSpeechMotion, 220);
+      return;
+    }
+    const next = speechMotionQueue.current.shift();
+    if (!next) {
+      speechMotionActive.current = false;
+      speechMotionTimer.current = undefined;
+      setSpeechMotion('');
+      return;
+    }
+    speechMotionActive.current = true;
+    setSpeechMotion(next);
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+    speechMotionTimer.current = window.setTimeout(() => {
+      setSpeechMotion('');
+      speechMotionTimer.current = window.setTimeout(playNextSpeechMotion, reducedMotion ? 25 : 110);
+    }, reducedMotion ? 80 : 720);
+  }
+  function queueSpeechMotions(content: string) {
+    const motions = splitAssistantSentences(content).map(classifyPetMotion);
+    if (!motions.length) return;
+    speechMotionQueue.current.push(...motions);
+    if (!speechMotionTimer.current) playNextSpeechMotion();
+  }
   function syncPetHitRegions() {
     const overlay = document.querySelector('.pet-overlay');
     const video = petVideo.current;
@@ -317,6 +354,21 @@ function PetOverlay() {
     };
   }, []);
   useEffect(() => {
+    // Transparent always-on-top windows can get their renderer backgrounded by
+    // Chromium, which freezes the portrait webm. Nudge playback back on.
+    const video = petVideo.current;
+    if (!video) return;
+    const kick = () => {
+      try {
+        const playing = video.play();
+        if (playing && typeof playing.catch === 'function') void playing.catch(() => {});
+      } catch { /* jsdom or decoder not ready yet */ }
+    };
+    kick();
+    const timer = window.setInterval(kick, 5000);
+    return () => window.clearInterval(timer);
+  }, []);
+  useEffect(() => {
     const timer = window.setTimeout(syncPetHitRegions, 0);
     return () => window.clearTimeout(timer);
   }, [reaction]);
@@ -324,7 +376,7 @@ function PetOverlay() {
     let live = true;
     const animateWhenQuiet = () => {
       if (!live || !queuedPresence.current) return;
-      if (pointerStart.current || Date.now() - lastInteractionAt.current < 10_000) {
+      if (pointerStart.current || speechMotionActive.current || speechMotionQueue.current.length > 0 || Date.now() - lastInteractionAt.current < 10_000) {
         presenceTimer.current = window.setTimeout(animateWhenQuiet, 1500);
         return;
       }
@@ -340,7 +392,37 @@ function PetOverlay() {
       presenceAnimationTimer.current = window.setTimeout(() => pet.classList.remove(`pet-presence-${activity.kind}`), 2200);
     };
     const unsubscribe = subscribeEvents((frame) => {
-      if (frame.event === 'chat.user_message' || frame.event === 'chat.assistant_message') lastInteractionAt.current = Date.now();
+      if (frame.event === 'chat.user_message') {
+        lastInteractionAt.current = Date.now();
+        clearSpeechMotions();
+        return;
+      }
+      if (frame.event === 'chat.assistant_message') {
+        lastInteractionAt.current = Date.now();
+        const message = frame.data?.message;
+        queueSpeechMotions(String(message?.content ?? frame.data?.content ?? ''));
+        return;
+      }
+      if (frame.event === 'mood.changed') {
+        const state = frame.data?.state as { mood?: number; affection?: number; energy?: number } | undefined;
+        if (!state || typeof state.mood !== 'number' || typeof state.affection !== 'number' || typeof state.energy !== 'number') return;
+        const snapshot = { mood: state.mood, affection: state.affection, energy: state.energy };
+        const motion = classifyMoodMotion(snapshot, lastMoodRef.current);
+        lastMoodRef.current = snapshot;
+        if (motion) {
+          speechMotionQueue.current.push(motion);
+          if (!speechMotionTimer.current) playNextSpeechMotion();
+        }
+        return;
+      }
+      if (frame.event === 'initiative.spoke') {
+        const text = String(frame.data?.text ?? '');
+        if (!text) return;
+        setReaction({ en: 'Just thought of you, master.', zh: text });
+        if (reactionTimer.current) window.clearTimeout(reactionTimer.current);
+        reactionTimer.current = window.setTimeout(() => setReaction(null), 8000);
+        return;
+      }
       if (frame.event !== 'presence.activity' || frame.data?.quiet !== true) return;
       const kind = String(frame.data.kind ?? 'idle');
       if (!['groom', 'stretch', 'window', 'nap', 'tidy', 'idle'].includes(kind)) return;
@@ -352,6 +434,8 @@ function PetOverlay() {
       live = false; unsubscribe();
       if (presenceTimer.current) window.clearTimeout(presenceTimer.current);
       if (presenceAnimationTimer.current) window.clearTimeout(presenceAnimationTimer.current);
+      if (speechMotionTimer.current) window.clearTimeout(speechMotionTimer.current);
+      speechMotionQueue.current = [];
     };
   }, []);
   async function poke() {
@@ -361,6 +445,7 @@ function PetOverlay() {
     } catch { /* pet window keeps the interaction quiet when petd is offline */ }
   }
   function playClickFeedback() {
+    clearSpeechMotions();
     setReaction(pokeReactions[Math.floor(Math.random() * pokeReactions.length)]);
     if (reactionTimer.current) window.clearTimeout(reactionTimer.current);
     reactionTimer.current = window.setTimeout(() => setReaction(null), 6000);
@@ -426,7 +511,7 @@ function PetOverlay() {
   return <div className="pet-overlay" onContextMenu={(event) => { event.preventDefault(); void window.petdBootstrap?.showPetMenu(); }} title="点一下戳戳 · 拖动移动 · 右键菜单">
     <svg className="pet-alpha-filter" aria-hidden="true"><defs><filter id="pet-alpha-fix"><feComponentTransfer><feFuncA type="linear" slope="1" intercept="-0.0039215686"/></feComponentTransfer></filter></defs></svg>
     <div className="pet-art-target" onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerCancel}>
-      <div ref={petFloat} className="pet-float"><video ref={petVideo} onLoadedData={syncPetHitRegions} src={fishIdle} autoPlay loop muted playsInline aria-label="蓝色大肥鱼女仆，待机呼吸动画"/></div>
+      <div ref={petFloat} className={`pet-float${speechMotion ? ` pet-speech-${speechMotion}` : ''}`}><video ref={petVideo} onLoadedData={syncPetHitRegions} onCanPlay={(event) => { try { const playing = event.currentTarget.play(); if (playing && typeof playing.catch === 'function') void playing.catch(() => {}); } catch { /* decoder busy */ } }} src={fishIdle} autoPlay loop muted playsInline aria-label="蓝色大肥鱼女仆，待机呼吸动画"/></div>
     </div>
     {reaction && <div className="pet-reply-bubble" role="status" aria-live="polite"><div className="en">{reaction.en}</div><div className="zh">{reaction.zh}</div></div>}
   </div>;
