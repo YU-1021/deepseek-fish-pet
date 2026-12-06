@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { classifyPetMotion, splitAssistantSentences } from './pet-motion';
+import { classifyMoodMotion, classifyPetMotion, splitAssistantSentences } from './pet-motion';
 
 describe('pet sentence motions', () => {
   it('splits Chinese and English sentences while keeping their punctuation', () => {
@@ -28,5 +28,36 @@ describe('pet sentence motions', () => {
     ['你慢慢说，我在认真听。', 'listen'],
   ] as const)('maps "%s" to %s', (sentence, expected) => {
     expect(classifyPetMotion(sentence)).toBe(expected);
+  });
+});
+
+describe('mood-driven portrait motions', () => {
+  const base = { mood: 60, affection: 40, energy: 80 };
+
+  it('falls back to comfort when energy is almost gone', () => {
+    expect(classifyMoodMotion({ ...base, energy: 12 })).toBe('comfort');
+  });
+
+  it('celebrates a clear mood jump', () => {
+    expect(classifyMoodMotion({ ...base, mood: 70 }, base)).toBe('happy');
+    expect(classifyMoodMotion({ ...base, mood: 86 }, base)).toBe('proud');
+  });
+
+  it('looks sorry when mood drops', () => {
+    expect(classifyMoodMotion({ ...base, mood: 50 }, base)).toBe('sorry');
+  });
+
+  it('acts shy when affection rises', () => {
+    expect(classifyMoodMotion({ ...base, affection: 47 }, base)).toBe('shy');
+  });
+
+  it('idles when nothing changed and the mood is ordinary', () => {
+    expect(classifyMoodMotion(base)).toBeNull();
+    expect(classifyMoodMotion(base, base)).toBeNull();
+  });
+
+  it('expresses standing high/low mood even without a delta', () => {
+    expect(classifyMoodMotion({ ...base, mood: 90 })).toBe('proud');
+    expect(classifyMoodMotion({ ...base, mood: 24 })).toBe('comfort');
   });
 });

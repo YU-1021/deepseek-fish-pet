@@ -29,3 +29,28 @@ export function classifyPetMotion(sentence: string): PetMotion {
   if (/我会|我来|记得|注意|已经|现在|可以|需要|完成了|好的/.test(text)) return 'talk';
   return 'talk';
 }
+
+export type MoodLike = { mood: number; affection: number; energy: number };
+
+/**
+ * Pick a portrait motion that shows how chatting changed her mood.
+ * Returns null when nothing notable happened, so the pet does not twitch on every event.
+ */
+export function classifyMoodMotion(state: MoodLike, previous?: MoodLike | null): PetMotion | null {
+  const mood = state.mood;
+  const affection = state.affection;
+  const energy = state.energy;
+  const moodDelta = previous ? mood - previous.mood : 0;
+  const affectionDelta = previous ? affection - previous.affection : 0;
+  const energyDelta = previous ? energy - previous.energy : 0;
+  if (energy <= 18) return 'comfort';
+  if (moodDelta >= 6) return mood >= 80 ? 'proud' : 'happy';
+  if (moodDelta <= -6) return 'sorry';
+  if (affectionDelta >= 5) return 'shy';
+  if (energyDelta <= -8) return 'comfort';
+  if (mood >= 82) return 'proud';
+  if (mood >= 68) return 'happy';
+  if (mood <= 28) return 'comfort';
+  if (energy <= 35) return 'thinking';
+  return null;
+}

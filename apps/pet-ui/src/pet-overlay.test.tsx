@@ -102,13 +102,18 @@ describe('PetOverlay mood interaction', () => {
     expect(mocks.audioPlay).not.toHaveBeenCalled();
   });
 
-  it('does not show chat mood changes on the pet artwork', async () => {
+  it('reflects chat mood changes with a portrait motion', async () => {
     render(<App/>);
     await screen.findByLabelText('蓝色大肥鱼女仆，待机呼吸动画');
-    act(() => { for (const listener of mocks.events) listener({ type: 'event', event: 'mood.changed', data: { state: snapshot, applied: [], source: 'chat' } }); });
     const pet = screen.getByTitle('点一下戳戳 · 拖动移动 · 右键菜单');
+    const artwork = pet.querySelector('.pet-float')!;
+    vi.useFakeTimers();
+    act(() => { for (const listener of mocks.events) listener({ type: 'event', event: 'mood.changed', data: { state: { mood: 40, affection: 32, energy: 12 }, applied: [], source: 'chat' } }); });
+    expect(artwork.classList.contains('pet-speech-comfort')).toBe(true);
+    act(() => { vi.advanceTimersByTime(900); });
+    expect([...artwork.classList].some((name) => name.startsWith('pet-speech-'))).toBe(false);
+    vi.useRealTimers();
     expect(pet.textContent).toBe('');
-    expect(pet.classList.contains('pet-chat-nudge')).toBe(false);
   });
 
   it('plays one matching motion for each assistant sentence in order', async () => {

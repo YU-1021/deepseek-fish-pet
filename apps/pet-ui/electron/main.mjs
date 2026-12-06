@@ -5,6 +5,11 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+
+// The floating pet is a transparent always-on-top window. Chromium otherwise
+// backgrounds it and freezes the portrait webm / CSS animations.
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-background-timer-throttling');
 let mainWindow;
 let petWindow;
 let approvalWindow;
@@ -139,7 +144,7 @@ function createApprovalWindow() {
     frame: false, transparent: false, backgroundColor: '#f7f5f1',
     alwaysOnTop: true, resizable: false, minimizable: false, maximizable: false,
     skipTaskbar: true, show: false,
-    webPreferences: { preload: path.join(here, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+    webPreferences: { preload: path.join(here, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false },
   });
   approvalWindow.setAlwaysOnTop(true, 'screen-saver');
   if (process.env.VITE_DEV_SERVER_URL) void approvalWindow.loadURL(`${process.env.VITE_DEV_SERVER_URL}?approval=1`);
@@ -231,14 +236,14 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1120, height: 760, minWidth: 820, minHeight: 600,
     title: '大肥鱼桌宠', backgroundColor: '#f7f5f1',
-    webPreferences: { preload: path.join(here, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+    webPreferences: { preload: path.join(here, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false },
   });
   if (process.env.VITE_DEV_SERVER_URL) void mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
   else void mainWindow.loadFile(path.join(here, '../dist/index.html'));
   petWindow = new BrowserWindow({
     width: 280, height: 190, x: 80, y: 120, frame: false, transparent: true,
     alwaysOnTop: true, resizable: false, skipTaskbar: true, show: true,
-    webPreferences: { preload: path.join(here, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+    webPreferences: { preload: path.join(here, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false },
   });
   petWindow.setAlwaysOnTop(true, 'screen-saver');
   if (process.env.VITE_DEV_SERVER_URL) void petWindow.loadURL(`${process.env.VITE_DEV_SERVER_URL}?pet=1`);
@@ -256,7 +261,7 @@ function createWindow() {
   ]));
 }
 function createPetWindow() {
-  petWindow = new BrowserWindow({ width: 280, height: 190, x: 80, y: 120, frame: false, transparent: true, alwaysOnTop: true, resizable: false, skipTaskbar: true, show: true, webPreferences: { preload: path.join(here, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
+  petWindow = new BrowserWindow({ width: 280, height: 190, x: 80, y: 120, frame: false, transparent: true, alwaysOnTop: true, resizable: false, skipTaskbar: true, show: true, webPreferences: { preload: path.join(here, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false } });
   petWindow.setAlwaysOnTop(true, 'screen-saver');
   if (process.env.VITE_DEV_SERVER_URL) void petWindow.loadURL(`${process.env.VITE_DEV_SERVER_URL}?pet=1`); else void petWindow.loadFile(path.join(here, '../dist/index.html'), { query: { pet: '1' } });
   petWindow.on('closed', () => { endPetDrag(); if (petHitTimer) clearInterval(petHitTimer); petHitTimer = undefined; petHitRegions = undefined; petMouseIgnored = undefined; petWindow = undefined; });
