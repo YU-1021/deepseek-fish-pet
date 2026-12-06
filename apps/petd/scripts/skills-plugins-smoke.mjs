@@ -106,7 +106,20 @@ function makeClient(ws) {
   const events = [];
   ws.on('message', (raw) => {
     const f = JSON.parse(raw.toString());
-    if (f.type === 'event') events.push(f);
+    if (f.type === 'event') {
+      events.push(f);
+      // skill.delete / plugin.disable 是内置审批规则（ask），冒烟里自动「允许并记住」，否则会等人工审批超时。
+      if (f.event === 'approval.requested' && f.data && typeof f.data.id === 'string') {
+        ws.send(
+          JSON.stringify({
+            type: 'req',
+            id: 'smoke-approve-' + f.data.id,
+            method: 'approval.answer',
+            params: { id: f.data.id, accepted: true, remember: true },
+          })
+        );
+      }
+    }
     for (let i = waiters.length - 1; i >= 0; i -= 1) {
       const w = waiters[i];
       if (w.match(f)) {

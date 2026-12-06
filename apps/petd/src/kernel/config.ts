@@ -30,6 +30,10 @@ export interface PetdConfig {
     maxTokens: number;
     /** V4.1-Flash 默认开思考会拖慢首字且按输出价计费，默认显式关掉 */
     thinkingDisabled: boolean;
+    /** API Key 来源：auto / secrets / env / dsh（只认 DSH 凭证库） */
+    keySource: 'auto' | 'secrets' | 'env' | 'dsh';
+    /** DSH home（含 .credentials.yaml）；空 = 自动探测 DSH_HOME / ~/.dsh */
+    dshHome: string;
   };
   chat: {
     /** 人格主文件（相对 home） */
@@ -392,6 +396,8 @@ export const DEFAULT_CONFIG: PetdConfig = {
     temperature: 0.7,
     maxTokens: 2048,
     thinkingDisabled: true,
+    keySource: 'auto',
+    dshHome: '',
   },
   chat: {
     systemPromptFile: 'SOUL.md',
@@ -659,6 +665,12 @@ export function normalizeConfig(raw: unknown): { config: PetdConfig; warnings: s
     const td = llm['thinkingDisabled'];
     if (typeof td === 'boolean') out.llm.thinkingDisabled = td;
     else if (td !== undefined) warnings.push('llm.thinkingDisabled 非法，回默认 true');
+    const ks = llm['keySource'];
+    if (ks === 'auto' || ks === 'secrets' || ks === 'env' || ks === 'dsh') out.llm.keySource = ks;
+    else if (ks !== undefined) warnings.push('llm.keySource 非法（auto/secrets/env/dsh），回默认 auto');
+    const dh = llm['dshHome'];
+    if (typeof dh === 'string') out.llm.dshHome = dh.trim();
+    else if (dh !== undefined) warnings.push('llm.dshHome 非法，回默认空（自动探测）');
   }
   const chat = raw['chat'];
   if (isObject(chat)) {

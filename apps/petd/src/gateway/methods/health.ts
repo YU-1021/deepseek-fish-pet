@@ -93,6 +93,8 @@ export function registerHealth(reg: MethodRegistry, deps: HealthDeps): void {
           temperature: Type.Number(),
           maxTokens: Type.Integer(),
           thinkingDisabled: Type.Boolean(),
+          keySource: Type.String(),
+          dshHome: Type.String(),
         }),
         chat: Type.Object({
           systemPromptFile: Type.String(),
