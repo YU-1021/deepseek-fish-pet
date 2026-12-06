@@ -69,6 +69,14 @@ test('selfTaskPrompt：包含禁止项与上次摘要', () => {
   assert.match(text, /自己做过 2 次/);
 });
 
+test('selfTaskPrompt：允许提议技能/起草插件，但只能提议不能自己装', () => {
+  const text = selfTaskPrompt({ reason: '主人安静了 30 分钟', todayCount: 0 });
+  assert.match(text, /propose_learning/);
+  assert.match(text, /plugin-drafts/);
+  assert.match(text, /只能「提议」或「写草稿」/);
+  assert.match(text, /安装或启用插件/);
+});
+
 test('没开时 runNow 抛 E_UNAVAILABLE', async () => {
   const { svc } = makeService({ enabled: false });
   await assert.rejects(() => svc.runNow(), (e: unknown) => e instanceof PetdError && /自主活动没开/.test((e as Error).message));

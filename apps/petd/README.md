@@ -583,7 +583,7 @@ AI 会自我演化的时代先定好边界：**代码、配置、密钥永远不
 主动聊天只负责「开口」，自主活动负责「自己找事做」：安静够了以后，她会花一次模型调用，自己挑并执行一件小事（整理记忆/写日记/看屏只读/给自己定小目标/留一句话），做完留一条摘要。默认关闭（`config.autonomy.enabled=false`），因为会花 token 也会动工作区文件。
 
 - **什么时候动**：`autonomy.enabled` + 没暂停 + 不在夜间安静 + 主人安静满 `minIdleMinutes` + 距上次行动不少于 `intervalMinutes` + 这一小时次数 < `maxPerHour` + 今天次数 < `maxPerDay` + 今天 token 用量 < `tokenBudgetPerDay`。任一不满足就跳过，不花 token。
-- **做什么**：每次只做一件小事，提示词里给了候选（整理工作区/记忆、回顾日记待办、看游戏窗口只读、写 memory 事实或日记、给主人留一句话），也允许她想到别的轻活。明确禁止：改代码、删文件、装插件、花游戏资源、真点游戏、访问外网。
+- **做什么**：每次只做一件小事，提示词里给了候选（整理工作区/记忆、回顾日记待办、看游戏窗口只读、写 memory 事实或日记、**给自己提一个技能候选**、**起草一个插件包草稿**、给主人留一句话），也允许她想到别的轻活。技能候选走 `propose_learning`（`kind=skill`），批准后才转正；插件只能写到 `workspace/plugin-drafts/<名字>/` 当草稿，安装/启用由主人来。明确禁止：改代码、删文件、安装或启用插件、改已有技能/插件、花游戏资源、真点游戏、访问外网。
 - **留痕**：动作摘要/token/会话 ID 记在 `home/state/autonomy.json`（最近 100 条）；`autonomy.journal {limit?}` 可查；事件 `autonomy.action {reason, sessionId, summary, tokens, toolCalls, today}`。
 - **方法**：`autonomy.status`（开关/间隔/今日次数与 token/上次摘要/计数器）、`autonomy.journal {limit?}`、`autonomy.run {reason?}`（手动让她现在做一件，绕过空闲与间隔，但总开关/暂停/夜间安静/每日上限/预算仍会拦，被拦抛 `E_UNAVAILABLE` 说明原因）。
 - **省钱**：默认 `tokenBudgetPerDay=200000`；一次自主行动通常几千到几万 token（上下文长），不想花就设 `enabled=false` 或调小 `maxPerDay`。
@@ -720,7 +720,7 @@ ws.on('message', (m) => {
 
 ```bat
 cd packages/protocol && node --test "dist/**/*.test.js"   :: 10/10
-cd apps/petd && node --test "dist/**/*.test.js"          :: 464/464（网关/聊天/工具循环/交接/人格+SOUL分层/记忆/蒸馏注入/附件/语音/ASR/情绪/提醒/自动化/技能/插件/CUA/暂停/审批门+智能风险评审/静默活动/自我迭代写盘守卫+审计/按文件回滚/DSH 桥（协议/运行时/观察/方法/审批）/学习闭环（服务/网关/工具/提示词）/记忆并发与按版本恢复/自动蒸馏（会话→摘要/日记/事实/经验合并）/经验提名（阈值/去重/失败不中断）/插件技能接入（ASCII 目录规则/启停即时可见）/ask_dsh 编程委派/游戏助手（服务/方法/工具/真桥 e2e 演练）/主动聊天（主动开口/门槛/冷却/夜间/暂停/只落 assistant）/自主活动（服务：门槛/预算/流水/落盘；网关方法））
+cd apps/petd && node --test "dist/**/*.test.js"          :: 465/465（网关/聊天/工具循环/交接/人格+SOUL分层/记忆/蒸馏注入/附件/语音/ASR/情绪/提醒/自动化/技能/插件/CUA/暂停/审批门+智能风险评审/静默活动/自我迭代写盘守卫+审计/按文件回滚/DSH 桥（协议/运行时/观察/方法/审批）/学习闭环（服务/网关/工具/提示词）/记忆并发与按版本恢复/自动蒸馏（会话→摘要/日记/事实/经验合并）/经验提名（阈值/去重/失败不中断）/插件技能接入（ASCII 目录规则/启停即时可见）/ask_dsh 编程委派/游戏助手（服务/方法/工具/真桥 e2e 演练）/主动聊天（主动开口/门槛/冷却/夜间/暂停/只落 assistant）/自主活动（服务：门槛/预算/流水/落盘；网关方法））
 cd apps/petd && node scripts/smoke.mjs                   :: 网关端到端冒烟
 cd apps/petd && node scripts/chat-smoke.mjs --home D:\x  :: 聊天端到端（真 LLM，保留 home 便于检查 SOUL.md/sessions）
 cd apps/petd && node scripts/persona-smoke.mjs --home D:\x :: 人格端到端（真 LLM 一次 evolve，保留 home 便于检查 SOUL.md/persona-state.json）
