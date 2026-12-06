@@ -157,15 +157,31 @@ test('写配额生效：一轮内写超过 maxToolWrites 的后续写被拒绝',
   assert.equal(h.toolbox.writes, 2);
 });
 
-test('轮数用尽仍只有工具调用 → E_LLM_EMPTY，且落库空会话主题仍在', async () => {
+test('轮数用尽仍只有工具调用 → 兜底一句说明，不整轮失败', async () => {
   const toolCall = { id: 'c1', name: 'list_files', arguments: '{}' };
   const llm = new ScriptedLlm([reply('', [toolCall]), reply('', [toolCall])]);
   const h = makeHarness(llm, { maxToolRounds: 1 });
   const failed: unknown[] = [];
   h.bus.on('chat.failed', (ev) => failed.push(ev.data));
-  await assert.rejects(() => h.service.send({ text: '翻翻记忆' }), { code: 'E_LLM_EMPTY' } as unknown as Error);
-  assert.equal(failed.length, 1);
+  const res = await h.service.send({ text: '翻翻记忆' });
+  assert.match(res.reply.text, /我刚才顺手把 list_files 做完了/);
+  assert.equal(res.reply.text.includes('还没顾上'), false);
+  assert.equal(failed.length, 0);
   assert.equal(llm.calls.length, 2);
+});
+
+test('空文本但调了工具 → 兜底说明；没调工具才报 E_LLM_EMPTY', async () => {
+  const llm = new ScriptedLlm([
+    reply('', [{ id: 'c1', name: 'list_files', arguments: '{}' }]),
+    reply(''),
+  ]);
+  const h = makeHarness(llm);
+  const res = await h.service.send({ text: '看看' });
+  assert.match(res.reply.text, /我刚才顺手把 list_files 做完了/);
+
+  const llm2 = new ScriptedLlm([reply('')]);
+  const h2 = makeHarness(llm2);
+  await assert.rejects(() => h2.service.send({ text: '嗯' }), { code: 'E_LLM_EMPTY' } as unknown as Error);
 });
 
 test('maxToolRounds=0 时不声明工具（tools 字段不下发）', async () => {

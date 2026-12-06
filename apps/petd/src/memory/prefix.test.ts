@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { WorkspaceMemory } from './store.js';
-import { buildChatSystemPrompt, buildWorkspaceListing, isResident, LISTING_DIR_CAP, PARTNER_MAX_CHARS, SEED_DIRS, SEED_FILES } from './prefix.js';
+import { buildChatSystemPrompt, buildWorkspaceListing, formatNow, isResident, LISTING_DIR_CAP, PARTNER_MAX_CHARS, PARTNER_NOTE_MAX_CHARS, readPartnerNotes, SEED_DIRS, SEED_FILES } from './prefix.js';
 
 function makeMemory(): WorkspaceMemory {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'petd-prefix-'));
@@ -84,4 +84,33 @@ test('常驻文件判定', () => {
   assert.equal(isResident('PARTNER.md'), true);
   assert.equal(isResident('partner/PARTNER.md'), false);
   assert.equal(isResident('MEMORY.md'), false);
+});
+
+test('partner/ 补充画像：注入、排序、单文件与总量截断', () => {
+  const memory = makeMemory();
+  memory.writeFileAtomic('PARTNER.md', '# 画像\n\n称呼：master\n');
+  memory.writeFileAtomic('partner/称呼和作息.md', '称呼：master\n作息：凌晨一点睡\n');
+  memory.writeFileAtomic('partner/正在做的事.md', '在玩明日方舟。\n');
+  memory.writeFileAtomic('partner/忽略.png.bin', '二进制内容不该进提示词');
+  const notes = readPartnerNotes(memory);
+  assert.deepEqual(notes.map((n) => n.path).sort(), ['partner/正在做的事.md', 'partner/称呼和作息.md']);
+  const prompt = buildChatSystemPrompt(memory, '人格');
+  assert.match(prompt, /## 关于主人（补充：partner\/ 下的文件）/);
+  assert.match(prompt, /## 关于主人\n\n# 画像/);
+  assert.match(prompt, /### partner\/称呼和作息\.md\n称呼：master/);
+  assert.match(prompt, /作息：凌晨一点睡/);
+  assert.doesNotMatch(prompt, /二进制内容/);
+  // 单文件超上限截断
+  memory.writeFileAtomic('partner/超长.md', '长'.repeat(PARTNER_NOTE_MAX_CHARS + 50));
+  assert.match(readPartnerNotes(memory, { fileMaxChars: 100 }).find((n) => n.path === 'partner/超长.md')?.content ?? '', /…（太长，已截断）/);
+});
+
+test('系统提示词末尾带当前绝对时间（供她写日记/待办）', () => {
+  const memory = makeMemory();
+  const at = new Date(2026, 11, 6, 12, 55, 0).getTime();
+  const prompt = buildChatSystemPrompt(memory, '人格', { now: at });
+  assert.match(prompt, /## 现在/);
+  assert.match(prompt, /2026-12-06 周日 12:55/);
+  assert.ok(prompt.trimEnd().endsWith('不要写「今天」「明天」这种相对词当日期。'));
+  assert.match(formatNow(at), /^2026-12-06 周日 12:55$/);
 });
