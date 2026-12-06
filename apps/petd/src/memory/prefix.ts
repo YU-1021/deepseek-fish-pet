@@ -24,6 +24,13 @@ export const RESIDENT_FILES = ['PARTNER.md'];
 /** 关于主人画像的单文件字符上限，超了截断并留下提示。 */
 export const PARTNER_MAX_CHARS = 4000;
 
+/** partner/ 补充画像：单文件与总量的字符上限。 */
+export const PARTNER_NOTE_MAX_CHARS = 1000;
+export const PARTNER_NOTES_MAX_CHARS = 3000;
+
+/** 会注入「关于主人（补充）」的 partner/ 文件类型（只读文本，避免把二进制塞进提示词）。 */
+const PARTNER_NOTE_EXT = /\.(md|txt)$/i;
+
 /** 首次启动播种的目录骨架。 */
 export const SEED_DIRS = ['partner', 'notes', 'handoffs', 'archive', 'blobs', 'memory/diary', 'memory/medium'];
 
@@ -101,6 +108,53 @@ export function readPartner(memory: WorkspaceMemory): string | null {
   }
 }
 
+/**
+ * partner/ 下的补充画像（称呼、作息、偏好、正在做的事……）：
+ * 按相对路径排序，单文件与总量都截断，读失败跳过。
+ */
+export function readPartnerNotes(
+  memory: WorkspaceMemory,
+  opts: { maxChars?: number; fileMaxChars?: number } = {}
+): Array<{ path: string; content: string }> {
+  const fileMax = opts.fileMaxChars ?? PARTNER_NOTE_MAX_CHARS;
+  let remaining = opts.maxChars ?? PARTNER_NOTES_MAX_CHARS;
+  const notes: Array<{ path: string; content: string }> = [];
+  let files: string[] = [];
+  try {
+    files = memory
+      .walkFiles('partner')
+      .filter((rel) => rel.startsWith('partner/') && PARTNER_NOTE_EXT.test(rel))
+      .sort();
+  } catch {
+    return notes;
+  }
+  for (const rel of files) {
+    if (remaining <= 0) break;
+    let content = '';
+    try {
+      content = memory.readFile(rel).trim();
+    } catch {
+      continue;
+    }
+    if (!content) continue;
+    const cap = Math.min(fileMax, remaining);
+    if (content.length > cap) {
+      content = `${content.slice(0, cap)}\n…（太长，已截断）`;
+    }
+    notes.push({ path: rel, content });
+    remaining -= content.length;
+  }
+  return notes;
+}
+
+/** 当前日期时间的常驻提示（她写日记/记事情时要用绝对日期，不能自己猜）。 */
+export function formatNow(ts: number = Date.now()): string {
+  const d = new Date(ts);
+  const week = ['日', '一', '二', '三', '四', '五', '六'][d.getDay()] ?? '日';
+  const p = (n: number): string => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} 周${week} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
 /** 是否常驻文件（禁删/禁整份移动）。 */
 export function isResident(relPath: string): boolean {
   return RESIDENT_FILES.includes(memoryPathKey(relPath));
@@ -164,7 +218,7 @@ export function buildWorkspaceListing(memory: WorkspaceMemory, opts: { maxChars?
 export function buildChatSystemPrompt(
   memory: WorkspaceMemory,
   personaContent: string,
-  opts: { distilled?: string } = {}
+  opts: { distilled?: string; now?: number } = {}
 ): string {
   const sections: string[] = [];
   const persona = personaContent.trim();
@@ -181,11 +235,21 @@ export function buildChatSystemPrompt(
     }
   }
 
+  const notes = readPartnerNotes(memory);
+  if (notes.length > 0) {
+    const body = notes.map((n) => `### ${n.path}\n${n.content}`).join('\n\n');
+    sections.push(`## 关于主人（补充：partner/ 下的文件）\n\n${body}`);
+  }
+
   const distilled = opts.distilled?.trim() ?? '';
   if (distilled) sections.push(distilled);
 
   sections.push(`## 记忆维护约定\n\n${MEMORY_NOTE}`);
   sections.push(`## 工作区文件（你的长期记忆）\n\n${buildWorkspaceListing(memory)}`);
+  // 放在最后：日期每轮都在变，前置会打断提示词前缀缓存（稳定内容尽量靠前）
+  sections.push(
+    `## 现在\n\n现在是 ${formatNow(opts.now)}（本地时间）。写日期、日记文件名、待办时间都用这个绝对时间，不要自己猜，也不要写「今天」「明天」这种相对词当日期。`
+  );
   return sections.join('\n\n');
 }
 
