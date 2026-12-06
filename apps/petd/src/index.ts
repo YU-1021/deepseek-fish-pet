@@ -79,6 +79,8 @@ import { GameAssistant } from './game/assistant.js';
 import { registerGameMethods } from './gateway/methods/game.js';
 import { LearningService } from './learning/service.js';
 import { registerLearningMethods } from './gateway/methods/learning.js';
+import { InitiativeService } from './initiative/service.js';
+import { registerInitiativeMethods } from './gateway/methods/initiative.js';
 
 interface CliArgs {
   home?: string;
@@ -541,6 +543,30 @@ async function main(): Promise<void> {
     logger,
   });
 
+  // ── 主动聊天：主人安静一段时间后，她自己开口找话题（冷却/每小时上限/夜间安静在 config.initiative） ──
+  const initiative = new InitiativeService({
+    config: () => config.initiative,
+    chat,
+    idleProvider: () => {
+      if (!cua.enabled) return -1;
+      try {
+        return cua.status().idleMs;
+      } catch {
+        return -1;
+      }
+    },
+    paused: () => pauseGate.paused,
+    publish: (event, data) => publishEvent(event, data),
+    logger,
+  });
+  initiative.ensure();
+  logger.info('主动聊天已就绪', {
+    enabled: config.initiative.enabled,
+    minIdleMinutes: config.initiative.minIdleMinutes,
+    minGapMinutes: config.initiative.minGapMinutes,
+    maxPerHour: config.initiative.maxPerHour,
+  });
+
   // ── 语音识别：本地 whisper.cpp + 能量 VAD + 唤醒词；autoChat 时把整句接进聊天 ──
   const asr = new AsrService({
     config: config.asr,
@@ -706,6 +732,7 @@ async function main(): Promise<void> {
   });
   registerDshMethods(registry, { bridge: dsh });
   registerGameMethods(registry, { game });
+  registerInitiativeMethods(registry, { initiative });
   registerLearningMethods(registry, { learning });
 
   // 人格自演化取「最近经历」：指定会话优先，否则取最近更新的会话；只取最后 20 条
@@ -745,6 +772,10 @@ async function main(): Promise<void> {
     JSON.stringify({ type: 'ready', pid: process.pid, port, home: paths.home, version, protocol: PROTOCOL_VERSION }) + '\n'
   );
   logger.info('petd ready', { port, home: paths.home, version, methods: registry.names().length });
+  if (config.initiative.enabled) {
+    initiative.start();
+    logger.info('主动聊天已启动', { tickMs: initiative.status().tickMs });
+  }
 
   let exiting = false;
   const shutdown = async (signal: string): Promise<void> => {
@@ -761,6 +792,7 @@ async function main(): Promise<void> {
       permissionBroker.cancelAll();
       approvalBroker.cancelAll();
       presence.stop();
+      initiative.stop();
       await dsh.stop();
       automation?.stop();
       reminders.stop();
