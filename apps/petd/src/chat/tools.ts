@@ -341,6 +341,43 @@ export const LEARNING_TOOLS: LlmToolDefinition[] = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'review_learning',
+      description:
+        '自己评估学习候选（需要主人放开自评）。action=list 看待批候选与正文摘要；觉得内容具体、边界安全、能复用就 approve（可 gray:true 先灰度），不安全/太宽泛就 reject 并写理由。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['list', 'approve', 'reject'], description: 'list=看待批；approve=批准；reject=驳回' },
+          id: { type: 'string', description: '候选 id（approve/reject 时必填，形如 lrn-xxxx）' },
+          reason: { type: 'string', description: 'reject 的理由（给主人看的）' },
+          gray: { type: 'boolean', description: '批准时是否先灰度（只有非技能候选支持）' },
+        },
+        required: ['action'],
+      },
+    },
+  },
+];
+
+/** 插件草稿自装（只在主人放开 allowSelfInstall 时暴露） */
+export const PLUGIN_INSTALL_TOOLS: LlmToolDefinition[] = [
+  {
+    type: 'function',
+    function: {
+      name: 'install_plugin_draft',
+      description:
+        '把自己在 workspace/plugin-drafts/<draftId>/ 起草好的插件安装并启用（需要主人放开自装）。装之前自己检查草稿：plugin.json 的 id 与目录一致、权限声明安全（不联网/不点鼠标/不花资源）、技能目录名是 ASCII。',
+      parameters: {
+        type: 'object',
+        properties: {
+          draftId: { type: 'string', description: '草稿目录名（workspace/plugin-drafts/ 下的目录）' },
+        },
+        required: ['draftId'],
+      },
+    },
+  },
 ];
 
 /** 编程委派：桌宠自己不写代码，编程/工程类任务交给 DSH 做，结果拿回来再整理成技能或提案 */
@@ -439,6 +476,7 @@ const ALL_TOOL_NAMES = new Set<string>([
   ...AUTOMATION_TOOLS,
   ...SKILL_TOOLS,
   ...LEARNING_TOOLS,
+  ...PLUGIN_INSTALL_TOOLS,
   ...DSH_TOOLS,
   ...GAME_TOOLS,
   ...CUA_TOOLS,
@@ -464,6 +502,8 @@ export interface MemoryToolboxOptions {
   skills?: SkillStore;
   /** 学习闭环；不传 = 不暴露学习提案工具 */
   learning?: LearningService;
+  /** 插件草稿自装（主人放开时注入）；不传 = 不暴露 install_plugin_draft */
+  installPluginDraft?: (draftId: string) => { id: string; name: string; skills: number };
   /** DSH 桥；不传/未启用 = 不暴露编程委派工具 */
   dsh?: Pick<DshBridge, 'ask'>;
   /** 游戏助手；不传/未启用 = 不暴露 game_* 工具 */
@@ -496,6 +536,8 @@ const WRITE_TOOLS = new Set([
   'schedule_task',
   'cancel_task',
   'propose_learning',
+  'review_learning',
+  'install_plugin_draft',
   'ask_dsh',
   'game_click',
 ]);
@@ -555,6 +597,7 @@ export class MemoryToolbox {
   private readonly automation?: AutomationStore;
   private readonly skills?: SkillStore;
   private readonly learning?: LearningService;
+  private readonly installPluginDraft?: MemoryToolboxOptions['installPluginDraft'];
   private readonly dsh?: Pick<DshBridge, 'ask'>;
   private readonly game?: GameTool;
   private readonly cua?: CuaEngine;
@@ -572,6 +615,7 @@ export class MemoryToolbox {
     this.automation = opts.automation;
     this.skills = opts.skills;
     this.learning = opts.learning;
+    this.installPluginDraft = opts.installPluginDraft;
     this.dsh = opts.dsh;
     this.game = opts.game;
     this.cua = opts.cua;
@@ -587,6 +631,7 @@ export class MemoryToolbox {
     if (this.automation !== undefined && this.automation.isEnabled()) tools = [...tools, ...AUTOMATION_TOOLS];
     if (this.skills !== undefined) tools = [...tools, ...SKILL_TOOLS];
     if (this.learning !== undefined) tools = [...tools, ...LEARNING_TOOLS];
+    if (this.installPluginDraft !== undefined) tools = [...tools, ...PLUGIN_INSTALL_TOOLS];
     if (this.dsh !== undefined) tools = [...tools, ...DSH_TOOLS];
     if (this.game !== undefined) tools = [...tools, ...GAME_TOOLS];
     if (this.cua !== undefined && this.cua.enabled) tools = [...tools, ...CUA_TOOLS];
@@ -649,18 +694,21 @@ export class MemoryToolbox {
       }
     }
 
-    if (!WRITE_TOOLS.has(call.name) && !ALL_TOOL_NAMES.has(call.name)) {
+    // review_learning 的 list 只是读，不占写配额
+    const isWrite = WRITE_TOOLS.has(call.name) && !(call.name === 'review_learning' && String(args['action'] ?? '') === 'list');
+    if (!isWrite && !ALL_TOOL_NAMES.has(call.name)) {
       return { ok: false, text: `错误：没有这个工具（${call.name}）` };
     }
-    if (WRITE_TOOLS.has(call.name)) {
+    if (isWrite) {
       if (this.writes >= this.maxWrites) {
         return { ok: false, text: `错误：本轮写操作已达上限（${this.maxWrites} 次），先把要记的内容整理好，下一轮再写。` };
       }
-      this.writes += 1;
     }
 
     try {
       const text = await this.dispatch(call.name, args);
+      // 只有真正写成功了才占配额，失败的调用不烧配额
+      if (isWrite) this.writes += 1;
       return { ok: true, text: this.truncate(text) };
     } catch (e) {
       if (e instanceof PetdError) return { ok: false, text: this.truncate(`错误（${e.code}）：${e.message}`) };
@@ -867,6 +915,37 @@ export class MemoryToolbox {
         });
         return `已写成学习提案 ${item.id}（${item.kind}，${item.name}，状态：待主人审批）。主人批准后才生效；可以在提案列表里查看正文。`;
       }
+      case 'review_learning': {
+        const svc = this.requireLearning();
+        const action = str('action');
+        if (action === 'list') {
+          const pending = svc.list({ status: 'pending' }).slice(0, 5);
+          if (pending.length === 0) return '现在没有待批的学习候选。';
+          const blocks = pending.map((it) => {
+            const detail = svc.get(it.id);
+            const preview = detail.body.length > 600 ? `${detail.body.slice(0, 600)}…` : detail.body;
+            return `- ${it.id}｜${it.kind}｜${it.name}｜理由：${it.reason}\n  正文预览：${preview}`;
+          });
+          return `待批候选（${pending.length} 条）：\n${blocks.join('\n')}`;
+        }
+        if (action !== 'approve' && action !== 'reject') {
+          throw new PetdError('E_BAD_PARAMS', 'action 只能是 list / approve / reject');
+        }
+        const id = str('id');
+        if (action === 'approve') {
+          const gray = args['gray'] === true;
+          const item = svc.approve(id, { actor: 'agent', ...(gray ? { gray } : {}) });
+          return `已批准学习候选 ${item.id}（${item.kind}，${item.name}，状态：${item.status}）。`;
+        }
+        const reason = optStr('reason');
+        const item = svc.reject(id, reason);
+        return `已驳回学习候选 ${item.id}（${item.kind}，${item.name}）${reason === undefined ? '' : `：${reason}`}。`;
+      }
+      case 'install_plugin_draft': {
+        const draftId = str('draftId');
+        const installed = this.requirePluginInstaller()(draftId);
+        return `插件草稿 ${installed.id}（${installed.name}）已安装并启用，贡献 ${installed.skills} 个技能。`;
+      }
       case 'ask_dsh': {
         const task = str('task');
         const timeoutMs = optNum('timeout_ms');
@@ -943,6 +1022,12 @@ export class MemoryToolbox {
   private requireLearning(): LearningService {
     if (!this.learning) throw new PetdError('E_UNAVAILABLE', '这个 petd 没有启用学习闭环');
     return this.learning;
+  }
+
+  /** 插件草稿自装工具必须配了安装能力才能用 */
+  private requirePluginInstaller(): (draftId: string) => { id: string; name: string; skills: number } {
+    if (!this.installPluginDraft) throw new PetdError('E_UNAVAILABLE', '这个 petd 没有开放自装插件（config.plugins.allowSelfInstall=false）');
+    return this.installPluginDraft;
   }
 
   /** 编程委派工具必须配了 DSH 桥才能用 */

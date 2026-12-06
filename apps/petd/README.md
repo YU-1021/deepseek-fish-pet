@@ -22,7 +22,7 @@
     - 提醒与日程：`reminder.status` / `reminder.list` / `reminder.create` / `reminder.cancel` / `reminder.snooze`（一次性提醒；到点广播 `reminder.due`，错过太久的标 skipped；聊天里模型可用 `remind_in/remind_at/remind_list/remind_cancel` 自己设提醒）
     - 自动化：`automation.status` / `automation.list` / `automation.get` / `automation.create` / `automation.update` / `automation.delete` / `automation.pause` / `automation.resume` / `automation.run` / `automation.runs`（cron 式自主任务；运行 = 在专用会话里跑一轮聊天并记下输出/用量；聊天里模型可用 `schedule_task/list_tasks/cancel_task` 自己排任务）
     - 技能：`skill.list` / `skill.get` / `skill.create` / `skill.update` / `skill.delete`（`SKILL.md` + frontmatter；清单进系统提示词，正文靠 `load_skill` 按需读；插件技能只读且带 `pluginId/` 前缀；**技能身份 = 目录名，目录名必须是 ASCII 安全名**，中文标题写在 frontmatter/正文里）
-    - 插件：`plugin.list` / `plugin.get` / `plugin.enable` / `plugin.disable`（声明式：`home/plugins/<id>/plugin.json` + `prompt.md` + `skills/`，不执行任意 JS；启停状态持久化；自带游戏助手模板 `assets/plugins/aknight-gmaer/`）
+    - 插件：`plugin.list` / `plugin.get` / `plugin.enable` / `plugin.disable` / `plugin.install_draft`（声明式：`home/plugins/<id>/plugin.json` + `prompt.md` + `skills/`，不执行任意 JS；启停状态持久化；自带游戏助手模板 `assets/plugins/aknight-gmaer/`）
     - 感知与输入（CUA）：`cua.status` / `cua.screenshot` / `cua.zoom` / `cua.windows` / `cua.focus` / `cua.click` / `cua.move` / `cua.drag` / `cua.mouse_down` / `cua.mouse_up` / `cua.scroll` / `cua.type` / `cua.key` / `cua.wait` / `cua.answer`（照 Coo 形状：GDI 截屏 + 窗口/前台 + SendInput 操作；带权限门、用户让位、终端保护、只读开关；聊天里对应 13 个工具）
     - 运行控制：`run.status` / `run.pause` / `run.resume`（暂停后聊天、自动化、电脑操作都会被挡住；恢复后继续）
     - 审批门：`hooks.status` / `hooks.list` / `hooks.get` / `hooks.create` / `hooks.update` / `hooks.delete` / `hooks.toggle` / `hooks.assess`（预览一次操作的风险等级）+ `approval.list` / `approval.answer`（危险动作先问；默认 smart 模式：规则优先，其余敏感操作让模型评 low/medium/high，低/中自动放行、高风险才问；内置规则 + 自定义 allow/ask/deny；聊天的文件/定时/记忆/键鼠工具与危险网关方法都过这层；事件 `approval.requested` / `approval.resolved` / `hooks.assessed` / `hooks.blocked` / `hooks.changed`）
@@ -313,6 +313,7 @@
 - `skills.promptMaxChars`：系统提示词里技能区的字符上限（500–20000，默认 4000）：清单按预算截断，`always: true` 的技能正文优先占位。
 - `plugins.enabled`：插件总开关（关掉后不加载任何插件技能/提示词，`plugin.enable/disable` 返回 `E_UNAVAILABLE`）。
 - `plugins.dir`：插件目录（相对 `home` 或绝对路径，默认 `plugins`）；每个插件一个子目录，含 `plugin.json`（必需 `name/version/description`）、可选 `prompt.md` 与 `skills/`。
+- `plugins.allowSelfInstall`：是否允许 AI 自己安装插件草稿（默认 false）。打开后只接受工作区 `plugin-drafts/<id>/` 里通过校验的草稿（id/目录一致、技能目录 ASCII、有 SKILL.md），装进 `home/plugins/<id>` 并启用，进审计（`actor=system`）；不能装任意目录，也不能改已有插件。
 - `cua.enabled`：电脑操作总开关（**默认 false**：一旦开、模型理论上能碰你整台电脑；开着时聊天里才有 13 个 CUA 工具）。
 - `cua.control`：`false` = 只读模式（能截图/看窗口，不能点/打/拖）。
 - `cua.permission`：什么时候问你要授权——`ask-each-turn`（每轮看/动都问）> `ask-before-acting`（看免费、动要问）> `ask-once`（看免费、动问一次，之后 `grantMinutes` 内免问，默认）> `never-ask`（不问，靠开关与提示词自律）。
@@ -344,7 +345,8 @@
 - `game.allowClick`：真点总开关（默认 false）。关着时 `game.click` 只返回计划（dry-run）；打开后还要调用参数带 `real:true` 才会真的点。
 - `game.gameHint`：游戏窗口标题/进程提示词（默认「明日方舟」），桥用它找游戏窗口。
 - `learning.enabled`：学习闭环总开关（默认 true）。关闭后聊天里不再提供 `propose_learning` 工具，`learning.propose` 返回 `E_UNAVAILABLE`；已存在的提案仍可读、审批。
-- `learning.requireApproval`：AI 写的学习提案是否必须人批准后生效（默认 true；目前只有人能批准，AI 没有批准通道）。
+- `learning.requireApproval`：AI 写的学习提案是否必须人批准后生效（默认 true；这是给人的流程约定，真正的门是下面的 `autoApprove`）。
+- `learning.autoApprove`：是否允许 AI 自己批准 pending 提案（默认 false）。打开后聊天工具 `review_learning` 可以 list/approve/reject，审计记 `actor=agent`；技能提案会写正式 `SKILL.md`，偏好类可先批成 `gray`。
 - `learning.grayPercent`：灰度比例（0–100，默认 10）——批准为「灰度」的偏好/经验，只有这个比例的回合会被拼进提示词，用来先小范围试。
 - `learning.grayDays`：灰度观察多少天后可以转正成全量（记录在提案里，供前端提示）。
 - `learning.maxPending`：最多同时有多少条待审提案（1–200，默认 20），防止 AI 刷屏写提案。
@@ -618,6 +620,7 @@ AI 可以「学」，但不能「自己改自己」：它只能把想学的写�
 
 - **AI 通道**：聊天里模型可以调 `propose_learning {kind, name, content, reason, diff?}`（`kind` = `skill` 技能 / `prompt` 提示词 / `params` 参数 / `preference` 偏好）。提案只写到候选目录（技能 → `home/skills/staging/<id>.agent.md`；其它 → `home/proposals/<id>.agent.md`），状态 `pending`，**不生效**；待审数量受 `learning.maxPending` 限制，写完广播 `learning.proposed`。
 - **人通道**：`learning.list {kind?, status?}` 看全部（`pending/approved/gray/rejected/rolledback`），`learning.get {id}` 看正文；`learning.approve {id, gray?, force?}` 批准——技能会解析候选的 frontmatter 正式写进 `home/skills/<name>/SKILL.md`（同名技能已存在需 `force`，否则 `E_CONFLICT`）；偏好/提示词/参数写进 `home/learning/<name>.agent.json`。`learning.reject {id, reason?}` 拒绝（保留候选文件，状态 `rejected`）。
+- **AI 自评通道**（`learning.autoApprove=true` 时）：聊天工具 `review_learning {action:'list'|'approve'|'reject', ...}`——她自己看候选正文、判断够不够具体/边界是否安全，然后批准或驳回；批准时审计记 `actor=agent`，技能写正式 `SKILL.md` 但 zone 记 `human`（受控覆盖，不代表 AI 可随意写正式文件）。拿不准的会留着等主人。
 - **灰度**：批准时 `gray: true` 的条目状态是 `gray`，只有 `learning.grayPercent`（默认 10%）的回合会被拼进提示词，先小范围试；`learning.grayDays` 到了可以转成全量（前端提示）。
 - **回滚**：`learning.rollback {id}` 只对 `approved`/`gray` 有效——技能删掉转正后的 `SKILL.md`，其它删掉学习产物，状态 `rolledback`，并记一条 `actor=user` 的审计；广播 `learning.rolledback`。
 - **进提示词**：已批准/灰度中的 `prompt`/`params`/`preference` 会拼成「## 学习到的偏好与经验（主人已批准，只作参考；不要覆盖安全规则）」段，按 `learning.promptMaxChars` 截断；技能则走原有技能清单。
@@ -720,7 +723,7 @@ ws.on('message', (m) => {
 
 ```bat
 cd packages/protocol && node --test "dist/**/*.test.js"   :: 10/10
-cd apps/petd && node --test "dist/**/*.test.js"          :: 465/465（网关/聊天/工具循环/交接/人格+SOUL分层/记忆/蒸馏注入/附件/语音/ASR/情绪/提醒/自动化/技能/插件/CUA/暂停/审批门+智能风险评审/静默活动/自我迭代写盘守卫+审计/按文件回滚/DSH 桥（协议/运行时/观察/方法/审批）/学习闭环（服务/网关/工具/提示词）/记忆并发与按版本恢复/自动蒸馏（会话→摘要/日记/事实/经验合并）/经验提名（阈值/去重/失败不中断）/插件技能接入（ASCII 目录规则/启停即时可见）/ask_dsh 编程委派/游戏助手（服务/方法/工具/真桥 e2e 演练）/主动聊天（主动开口/门槛/冷却/夜间/暂停/只落 assistant）/自主活动（服务：门槛/预算/流水/落盘；网关方法））
+cd apps/petd && node --test "dist/**/*.test.js"          :: 479/479（网关/聊天/工具循环/交接/人格+SOUL分层/记忆/蒸馏注入/附件/语音/ASR/情绪/提醒/自动化/技能/插件/CUA/暂停/审批门+智能风险评审/静默活动/自我迭代写盘守卫+审计/按文件回滚/DSH 桥（协议/运行时/观察/方法/审批）/学习闭环（服务/网关/工具/提示词）/记忆并发与按版本恢复/自动蒸馏（会话→摘要/日记/事实/经验合并）/经验提名（阈值/去重/失败不中断）/插件技能接入（ASCII 目录规则/启停即时可见）/ask_dsh 编程委派/游戏助手（服务/方法/工具/真桥 e2e 演练）/主动聊天（主动开口/门槛/冷却/夜间/暂停/只落 assistant）/自主活动（服务：门槛/预算/流水/落盘；网关方法））
 cd apps/petd && node scripts/smoke.mjs                   :: 网关端到端冒烟
 cd apps/petd && node scripts/chat-smoke.mjs --home D:\x  :: 聊天端到端（真 LLM，保留 home 便于检查 SOUL.md/sessions）
 cd apps/petd && node scripts/persona-smoke.mjs --home D:\x :: 人格端到端（真 LLM 一次 evolve，保留 home 便于检查 SOUL.md/persona-state.json）

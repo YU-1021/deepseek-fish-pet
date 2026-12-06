@@ -112,6 +112,24 @@ test('append：人的动作可落在正式技能等 AI 不可写文件上，记 
   );
 });
 
+test('append：受控调用方显式指定 zone 时，AI 批准写正式技能也能留痕', () => {
+  const home = tmpHome();
+  const log = makeLog(home);
+  const abs = writeFile(home, 'skills/memory-check/SKILL.md', '# 记忆体检\n');
+  const meta = log.append({
+    path: abs,
+    actor: 'agent',
+    action: 'write',
+    zone: 'human',
+    reason: 'AI 自己批准技能提案',
+    beforeText: null,
+    afterText: '# 记忆体检\n',
+  });
+  assert.equal(meta.actor, 'agent');
+  assert.equal(meta.zone, 'human');
+  assert.equal(meta.path, 'skills/memory-check/SKILL.md');
+});
+
 test('rollback：恢复旧内容并追加一条回滚记录', () => {
   const home = tmpHome();
   const log = makeLog(home);

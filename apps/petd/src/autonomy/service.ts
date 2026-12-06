@@ -94,11 +94,12 @@ export function selfTaskPrompt(input: { lastSummary?: string; todayCount: number
     '- 回顾今天的日记或待办，给自己定一个小目标写进 self/',
     '- 看看游戏窗口现在是什么画面（只读；被挡住先别动，绝对不要点）',
     '- 把值得记住的事写进 memory/facts.md 或写进今天的日记',
-    '- 给自己做点工具：用 propose_learning 工具提一个技能候选（kind 选 skill，写清名字、用途、步骤；主人批准后才会变成正式技能）',
-    '- 或者起草一个插件包：只写到 workspace/plugin-drafts/<名字>/ 下（plugin.json + prompt.md + skills/<名字>/SKILL.md），这是草稿，等主人确认后由主人安装',
+    '- 给自己做点工具：用 propose_learning 工具提一个技能候选（kind 选 skill，写清名字、用途、步骤）',
+    '- 或者起草一个插件包：只写到 workspace/plugin-drafts/<名字>/ 下（plugin.json + prompt.md + skills/<名字>/SKILL.md），这是草稿',
+    '- 如果主人已经放开了自评/自装（工具列表里出现 review_learning、install_plugin_draft）：可以先 review_learning 自己评估候选、够好就批准；也可以把满足条件的草稿用 install_plugin_draft 装上——拿不准就留着，别硬装',
     '- 或者发现有意思的事，就用一两句话跟主人说一声',
-    '禁止：改代码/删文件/安装或启用插件/改已有的技能或插件/花游戏资源/真点游戏/访问外网。',
-    '注意：技能和插件你只能「提议」或「写草稿」，装不装、用不用由主人决定；不要写到 home/plugins/ 或正式 skills/ 目录。',
+    '禁止：改代码/删文件/在主人没放开时安装或启用插件/改已有的技能或插件/花游戏资源/真点游戏/访问外网。',
+    '注意：技能和插件默认只能「提议」或「写草稿」，装不装、用不用最终由主人决定；不要直接写 home/plugins/ 或正式 skills/（自装也要走 install_plugin_draft 工具）。',
     '做完用一两句话汇报你做了什么；如果这次决定什么都不做，就回「这次不做什么」。',
   ];
   if (input.lastSummary) lines.push(`你上次自己做的事：${input.lastSummary}`);

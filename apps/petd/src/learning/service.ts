@@ -352,10 +352,17 @@ export class LearningService {
     return this.get(id);
   }
 
-  /** 人批：技能转正；其他写进 learning/ 供提示词装配。gray=true 时按比例灰度 */
-  approve(id: string, opts: { gray?: boolean; force?: boolean } = {}): LearningItemDetail {
+  /**
+   * 批准：技能转正；其他写进 learning/ 供提示词装配。gray=true 时按比例灰度。
+   * actor='agent' 表示她自己评估后批准，需要 config.learning.autoApprove=true（默认只有主人能批）。
+   */
+  approve(id: string, opts: { gray?: boolean; force?: boolean; actor?: 'user' | 'agent' } = {}): LearningItemDetail {
     const cfg = this.cfg;
     if (!cfg.enabled) throw new PetdError('E_UNAVAILABLE', '学习/提案功能已关闭（config.learning.enabled=false）');
+    const actor = opts.actor === 'agent' ? 'agent' : 'user';
+    if (actor === 'agent' && !cfg.autoApprove) {
+      throw new PetdError('E_FORBIDDEN', '主人没让她自己批准（config.learning.autoApprove=false），这条提案还要等人批');
+    }
     const item = this.get(id);
     if (item.status !== 'pending') throw new PetdError('E_CONFLICT', `这条提案已经处理过了（状态：${item.status}）`);
     const useGray = opts.gray === true && item.kind !== 'skill';
@@ -377,7 +384,7 @@ export class LearningService {
       const before = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : null;
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(target, markdown, 'utf8');
-      this.options.audit?.append({ path: toPosix(path.relative(this.home, target)), actor: 'user', action: 'write', reason: `批准技能提案：${id}`, beforeText: before, afterText: markdown });
+      this.options.audit?.append({ path: toPosix(path.relative(this.home, target)), actor, action: 'write', zone: 'human', reason: `批准技能提案：${id}`, beforeText: before, afterText: markdown });
     } else {
       const name = this.validateName(item.kind, item.name);
       const target = path.join(this.dirApproved(), `${name}.agent.json`);
@@ -394,7 +401,7 @@ export class LearningService {
       const text = JSON.stringify(payload, null, 2) + '\n';
       const before = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : null;
       fs.writeFileSync(target, text, 'utf8');
-      this.options.audit?.append({ path: toPosix(path.relative(this.home, target)), actor: 'user', action: 'write', reason: `批准学习提案：${id}`, beforeText: before, afterText: text });
+      this.options.audit?.append({ path: toPosix(path.relative(this.home, target)), actor, action: 'write', reason: `批准学习提案：${id}`, beforeText: before, afterText: text });
     }
     const status: LearningStatus = gray === undefined ? 'approved' : 'gray';
     this.setStatus(id, status, gray === undefined ? {} : { gray });

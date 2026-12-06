@@ -175,6 +175,7 @@ export function registerHealth(reg: MethodRegistry, deps: HealthDeps): void {
         plugins: Type.Object({
           enabled: Type.Boolean(),
           dir: Type.String(),
+          allowSelfInstall: Type.Boolean(),
         }),
         cua: Type.Object({
           enabled: Type.Boolean(),
@@ -251,6 +252,7 @@ export function registerHealth(reg: MethodRegistry, deps: HealthDeps): void {
         learning: Type.Object({
           enabled: Type.Boolean(),
           requireApproval: Type.Boolean(),
+          autoApprove: Type.Boolean(),
           grayPercent: Type.Integer(),
           grayDays: Type.Integer(),
           maxPending: Type.Integer(),

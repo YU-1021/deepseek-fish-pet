@@ -67,6 +67,11 @@ export interface AuditAppendInput {
   beforeText: string | null;
   afterText: string | null;
   sessionId?: string;
+  /**
+   * 受控调用方（例如 learning 让 AI 批准后写正式技能）可以显式指定 zone；
+   * 只允许内部代码用，仍然要求目标在 petd home 内，不用于放宽用户的写盘白名单。
+   */
+  zone?: AuditZone;
 }
 
 export interface AuditListQuery {
@@ -194,7 +199,16 @@ export class AgentAuditLog {
     const policy = agentWritePolicy(this.home, input.path);
     let rel: string;
     let zone: AuditZone;
-    if (policy.ok && policy.zone !== null) {
+    if (input.zone !== undefined) {
+      // 受控覆盖：内部代码（如 learning 批准写正式技能）明确知道自己在写哪一类文件
+      const abs = path.isAbsolute(input.path) ? path.resolve(input.path) : path.resolve(this.home, input.path);
+      const relCandidate = path.relative(this.home, abs);
+      if (relCandidate === '' || relCandidate.startsWith('..') || path.isAbsolute(relCandidate)) {
+        throw new PetdError('E_FORBIDDEN', `审计目标不在允许范围：${policy.rel || input.path}`);
+      }
+      rel = relCandidate.split(path.sep).join('/');
+      zone = input.zone;
+    } else if (policy.ok && policy.zone !== null) {
       rel = policy.rel;
       zone = policy.zone;
     } else if (input.actor !== 'agent') {
