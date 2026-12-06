@@ -103,7 +103,7 @@ node apps/petd/dist/index.js --home "$env:TEMP\petd-ui-dev" --echo
 
 ### 已上线方法（`health.status` 会返回实时清单，UI 请动态读，别硬编码）
 
-目前共 136 个方法：`health.*` / `config.get` / `session.*` / `chat.*`（含 `chat.handoff`）/ `persona.*` / `memory.*` / `blob.*` / `voice.*` / `asr.*` / `mood.*` / `reminder.*` / `automation.*` / `skill.*` / `plugin.*` / `cua.*` / `run.*` / `hooks.*` / `approval.*` / `presence.*` / `agent.*` / `dsh.*` / `learning.*` / `game.*` / `initiative.*` / `autonomy.*`（`plugin.install_draft` 与 `review_learning` 是 AI 自评/自装通道）。下表只列早期骨架里最常用的几条，完整清单以 `health.status.methods` 为准。
+目前共 137 个方法：`health.*` / `config.get` / `session.*` / `chat.*`（含 `chat.handoff`）/ `persona.*` / `memory.*` / `blob.*` / `voice.*` / `asr.*` / `mood.*` / `reminder.*` / `automation.*` / `skill.*` / `plugin.*` / `cua.*` / `run.*` / `hooks.*` / `approval.*` / `presence.*` / `agent.*` / `dsh.*` / `learning.*` / `game.*` / `initiative.*` / `autonomy.*`（`plugin.install_draft` 与 `review_learning` 是 AI 自评/自装通道）。下表只列早期骨架里最常用的几条，完整清单以 `health.status.methods` 为准。
 
 | 方法 | 参数 | 结果要点 |
 |---|---|---|
@@ -112,6 +112,7 @@ node apps/petd/dist/index.js --home "$env:TEMP\petd-ui-dev" --echo
 | `config.get` | `{}` | `{version, gateway, log, llm, chat, voice, asr, mood, reminders, automation, skills, plugins, cua, hooks, presence, dsh}`（只读、不含任何密钥） |
 | `session.create` | `{title?}` | `SessionMeta` |
 | `session.list` | `{}` | `{sessions: SessionMeta[]}`（最近更新倒序） |
+| `session.main` | `{}` | `{session: SessionMeta}`（主会话：前端只展示这一份对话） |
 | `session.get` | `{sessionId}` | `{session: {...meta, messages: [{role,content,ts}]}}` |
 | `session.rename` | `{sessionId,title}` | `SessionMeta` |
 | `session.delete` | `{sessionId}` | `{deleted:boolean}` |
@@ -158,7 +159,7 @@ node apps/petd/dist/index.js --home "$env:TEMP\petd-ui-dev" --echo
 - 断线自动重连（1s/2s/5s 退避）；错误可见不崩。
 
 **M2**
-- 聊天面板：会话列表（`session.list`）、选会话（`session.get`）、发消息（`chat.send`）、实时追加
+- 聊天面板：单会话（`session.main` + `session.get`）、发消息（`chat.send`）、实时追加；不再有会话列表
   `chat.user_message` / `chat.assistant_message` 事件、发送中状态、错误提示（含 `E_LLM_*` 的中文）。
 - 设置页：读 `config.get`（只读展示即可，别做 key 编辑）。
 

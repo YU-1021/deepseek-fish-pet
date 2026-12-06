@@ -645,7 +645,7 @@ async function main(): Promise<void> {
       const existing = store.get(job.sessionId);
       if (existing) return existing;
     }
-    return chat.createSession(`自动化 · ${job.name}`);
+    return chat.createSession(`自动化 · ${job.name}`, 'automation');
   };
   automation = new AutomationStore({
     file: path.join(paths.home, 'state', 'automations.json'),

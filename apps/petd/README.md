@@ -11,7 +11,7 @@
   - 事件：`event` 帧广播，`seq` 全局单调
   - 方法：
     - 健康/配置：`health.ping` / `health.status` / `config.get`
-    - 会话：`session.create` / `session.list` / `session.get` / `session.rename` / `session.delete`
+    - 会话：`session.main` / `session.create` / `session.list` / `session.get` / `session.rename` / `session.delete`（前端只展示主会话，`chat.send` 不传 sessionId 就落主会话）
     - 聊天：`chat.send`（自动建会话、带人格与历史、持久化、广播 `chat.*` 事件；模型可在回复前调记忆工具，见下节；可带 `attachments` 附件句柄）
     - 人格：`persona.get` / `persona.patch` / `persona.lock` / `persona.history` / `persona.rollback` / `persona.evolve`
     - 记忆：`memory.status` / `memory.tree` / `memory.list` / `memory.read` / `memory.write` / `memory.append` / `memory.delete` / `memory.move` / `memory.restore` / `memory.glob` / `memory.grep` / `memory.history` / `memory.diff` / `memory.inject`（蒸馏记忆注入预览）/ `memory.distill`（把会话蒸馏成摘要/日记/事实/经验）

@@ -102,7 +102,10 @@ test('模型没给出文本：抛 E_LLM_EMPTY，不落库、不发 chat.proactiv
   });
   await assert.rejects(() => h.service.proactive({ reason: 'idle' }), { code: 'E_LLM_EMPTY' } as unknown as Error);
   assert.equal(proactive, 0);
-  assert.equal(h.service.listSessions().length, 0);
+  // 主会话空壳可以留着（下一次聊天/开口会用它），但里面不能有消息
+  const sessions = h.service.listSessions();
+  assert.equal(sessions.length, 1);
+  assert.equal(sessions[0]?.messageCount, 0);
 });
 
 test('运行暂停时拒绝开口', async () => {

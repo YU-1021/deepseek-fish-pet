@@ -14,6 +14,14 @@ import { randomBytes } from 'node:crypto';
 
 export type StoredRole = 'user' | 'assistant';
 
+/**
+ * 会话类型：
+ *   - chat：和主人的对话（唯一一份，前端只展示它）
+ *   - automation：自动化任务在专用会话里跑，不给人看
+ *   - autonomy：她自己的时间，也不给人看
+ */
+export type SessionKind = 'chat' | 'automation' | 'autonomy';
+
 export interface StoredMessage {
   role: StoredRole;
   content: string;
@@ -29,6 +37,8 @@ export interface StoredMessage {
 export interface SessionMeta {
   id: string;
   title: string;
+  /** 缺省 = chat（老数据兼容） */
+  kind?: SessionKind;
   createdAt: string;
   updatedAt: string;
   messageCount: number;
@@ -123,6 +133,9 @@ export class ChatStore {
           sessions.push({
             id: item['id'],
             title: item['title'],
+            ...(item['kind'] === 'automation' || item['kind'] === 'autonomy'
+              ? { kind: item['kind'] }
+              : {}),
             createdAt: item['createdAt'],
             updatedAt: item['updatedAt'],
             messageCount: item['messageCount'],
@@ -200,11 +213,12 @@ export class ChatStore {
     return { ...meta, messages };
   }
 
-  create(title?: string): SessionMeta {
+  create(title?: string, kind?: SessionKind): SessionMeta {
     const ts = nowIso();
     const meta: SessionMeta = {
       id: newSessionId(),
       title: title ? clampTitle(title) : DEFAULT_TITLE,
+      ...(kind === 'automation' || kind === 'autonomy' ? { kind } : {}),
       createdAt: ts,
       updatedAt: ts,
       messageCount: 0,
