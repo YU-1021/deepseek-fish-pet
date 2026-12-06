@@ -1,0 +1,77 @@
+name: Release
+
+# 版本号来源：根 package.json 的 version 字段。
+# 升级版本号（例如 0.1.0 -> 0.2.0）并推到 main，就会自动打 tag v0.2.0 并发布 Release。
+on:
+  push:
+    branches: [main]
+    paths:
+      - package.json
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: 发布 Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码（含 tag 历史）
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 读取版本号
+        id: version
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./package.json').version")"
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'; then
+            echo "::error::package.json 的 version 不是合法 semver：$VERSION"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "检测到版本号：$VERSION"
+
+      - name: 判断该版本是否已发布
+        id: check
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.version.outputs.tag }}"
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "tag $TAG 已存在，跳过发布"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "tag $TAG 不存在，准备发布"
+          fi
+
+      - name: 发布 Release
+        if: steps.check.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" \
+            --target "$GITHUB_SHA" \
+            --title "$TAG" \
+            --notes "$VERSION" \
+            --latest
+          echo "已发布 $TAG"
+
+      - name: 汇总
+        run: |
+          echo "### Release 结果" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ steps.check.outputs.exists }}" = "true" ]; then
+            echo "- 版本 \`${{ steps.version.outputs.version }}\` 已发布过，未重复创建。" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- 已发布新 Release：\`${{ steps.version.outputs.tag }}\`" >> "$GITHUB_STEP_SUMMARY"
+          fi
