@@ -50,13 +50,22 @@
 12. 静默活动：`home/state/presence.json` 记录最近活动与今日计数；不存在就空启动，第一次活动时写入（默认每 45 分钟最多一次、夜间 23:00–07:00 安静、用户闲置 10 分钟才动）
 13. 自我迭代：`home/SOUL.agent.md` 不存在时创建空外圈；`home/state/agent-audit.jsonl` 不存在时由第一次动态文件变更创建（只追加，超过 4MB 轮转到 `.1`）
 14. DSH 桥：`home/dsh-workspace/` 不存在时按需创建；`config.dsh.enabled=true` 且 `observe=true` 时自动开只读观察（只尾读桌面 GUI 会话，不 spawn runtime、不花 token）；第一次 `dsh.ask`/`dsh.prompt`/`dsh.start` 才 spawn 私有 SDK runtime（约 2 秒）
-15. 没配 Key 也能起，但聊天会返回 `E_LLM_AUTH`，提示去写 `secrets.json` 或设 `PETD_LLM_API_KEY`
+15. 模型 API Key 按 `llm.keySource` 解析：`auto`（默认）= `secrets.json`（含 `PETD_LLM_API_KEY`）→ `DEEPSEEK_API_KEY` 环境变量 → **DSH 凭证库**（`$DSH_HOME/.credentials.yaml` 里的 `DEEPSEEK_API_KEY`）；三种都没有也能起，但聊天会返回 `E_LLM_AUTH`
+
+## 模型 API Key 从哪来（DSH 联动）
+
+默认 `llm.keySource = "auto"`，按顺序找：`secrets.json` → `DEEPSEEK_API_KEY` 环境变量 → DSH 凭证库。所以**装了 DSH 并登录过的话，桌宠不用再单独配 key**。
+
+- DSH 凭证位置：`$DSH_HOME/.credentials.yaml`（默认 `~/.dsh`；本机是 `F:\DSH\.dsh`，可用 `llm.dshHome` 显式指定）；只读，不会把 key 写回、也不会打印到日志。
+- 想强制只用某个来源：`llm.keySource` 设 `secrets` / `env` / `dsh`；设成 `auto` 则回落。
+- 启动日志会写「模型 API Key 已就绪」并只报来源（`secrets`/`env`/`dsh`），不报 key 本身。
+- 校验是否可用：`node -e "…"` 或直接跑冒烟；最简判断是启动日志里没有 `E_LLM_AUTH` 警告。
 
 ## 配置（config.json）
 
 ```json
 {
-  "llm": { "apiBase": "https://api.deepseek.com/v1", "model": "deepseek-flash", "timeoutMs": 90000, "temperature": 0.7, "maxTokens": 2048, "thinkingDisabled": true },
+  "llm": { "apiBase": "https://api.deepseek.com/v1", "model": "deepseek-flash", "timeoutMs": 90000, "temperature": 0.7, "maxTokens": 2048, "thinkingDisabled": true, "keySource": "auto", "dshHome": "" },
   "chat": {
     "systemPromptFile": "SOUL.md",
     "maxHistoryMessages": 40,

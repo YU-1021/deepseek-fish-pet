@@ -35,6 +35,7 @@ import { PersonaStore } from './persona/store.js';
 import { evolvePersona } from './persona/evolve.js';
 import { readLegacyImport } from './chat/legacy.js';
 import { createLlmClient } from './llm/client.js';
+import { resolveLlmApiKey } from './llm/key-source.js';
 import { WorkspaceMemory } from './memory/store.js';
 import { WorkspaceGit } from './memory/git.js';
 import { MemoryService } from './memory/service.js';
@@ -198,7 +199,14 @@ async function main(): Promise<void> {
     saveSecretsAtomic(secretsFile, secrets);
     logger.info('已从旧版 config.json 迁移 API Key 到 secrets.json（不打印密钥）');
   }
-  if (!secrets.llm.apiKey) logger.warn('尚未配置模型 API Key：聊天会返回 E_LLM_AUTH（写入 secrets.json 或设 PETD_LLM_API_KEY）');
+  // 模型 API Key 来源：secrets.json（含 PETD_LLM_API_KEY）→ DEEPSEEK_API_KEY → DSH 凭证库
+  const llmKey = resolveLlmApiKey({
+    source: config.llm.keySource,
+    secretsKey: secrets.llm.apiKey,
+    dshHome: config.llm.dshHome,
+  });
+  if (llmKey.apiKey) logger.info('模型 API Key 已就绪（不打印密钥）', { source: llmKey.source });
+  else logger.warn('尚未配置模型 API Key：聊天会返回 E_LLM_AUTH（secrets.json / PETD_LLM_API_KEY / DSH 凭证库都试过了）');
   // ── 自我迭代审计：AI 动态文件（.agent.*）的变更流水；只追加，不在写盘白名单里 ──
   const agentAudit = new AgentAuditLog({ home: paths.home, logger });
 
@@ -299,7 +307,7 @@ async function main(): Promise<void> {
     pluginsEnabled: config.plugins.enabled,
   });
 
-  const llm = createLlmClient({ config: config.llm, apiKey: secrets.llm.apiKey });
+  const llm = createLlmClient({ config: config.llm, apiKey: llmKey.apiKey });
 
   // ── 学习闭环：AI 只能写候选（proposals / skills/staging），人批准/灰度/回滚后才生效 ──
   // 放在蒸馏之前构造：蒸馏第三步要把够格的经验提名成学习候选。
