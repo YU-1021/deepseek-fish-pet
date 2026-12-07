@@ -1,12 +1,15 @@
 name: Release
 
 # 版本号来源：根 package.json 的 version 字段。
-# 升级版本号（例如 0.1.0 -> 0.2.0）并推到 main，就会自动打 tag v0.2.0 并发布 Release。
+# 版本号升级并推到 main → 构建 Windows 便携版，打成 zip 附到 Release 上。
+# 如果 tag 已存在但 Release 还没有产物（比如以前只发了源码），也会补构建并上传。
 on:
   push:
     branches: [main]
     paths:
       - package.json
+      - .github/workflows/release.yml
+      - scripts/package-win.mjs
   workflow_dispatch:
 
 permissions:
@@ -16,18 +19,35 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  APP_NAME: 大肥鱼桌宠
+  # Electron 运行时在 pnpm install 的 postinstall 里下载，镜像要在安装时就生效
+  ELECTRON_MIRROR: https://npmmirror.com/mirrors/electron/
+
 jobs:
   release:
-    name: 发布 Release
-    runs-on: ubuntu-latest
+    name: 构建并发布
+    runs-on: windows-latest
     steps:
       - name: 检出代码（含 tag 历史）
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
       - name: 读取版本号
         id: version
+        shell: bash
         run: |
           set -euo pipefail
           VERSION="$(node -p "require('./package.json').version")"
@@ -37,41 +57,109 @@ jobs:
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
-          echo "检测到版本号：$VERSION"
+          echo "版本号：$VERSION"
 
-      - name: 判断该版本是否已发布
+      - name: 判断是否需要构建
         id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
-          TAG="${{ steps.version.outputs.tag }}"
-          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "tag $TAG 已存在，跳过发布"
+          ASSETS="0"
+          if gh release view "$TAG" --json assets --jq '.assets | length' >/dev/null 2>&1; then
+            ASSETS="$(gh release view "$TAG" --json assets --jq '.assets | length')"
+          fi
+          echo "assets=$ASSETS" >> "$GITHUB_OUTPUT"
+          if [ "$ASSETS" -gt 0 ]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "Release $TAG 已有 $ASSETS 个产物，跳过构建"
           else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-            echo "tag $TAG 不存在，准备发布"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "Release $TAG 还没有产物，开始构建"
           fi
 
-      - name: 发布 Release
-        if: steps.check.outputs.exists == 'false'
+      - name: 安装依赖
+        if: steps.check.outputs.build == 'true'
+        run: pnpm install --frozen-lockfile
+
+      - name: 构建全部包
+        if: steps.check.outputs.build == 'true'
+        run: pnpm -r build
+
+      - name: 收集 petd（含 koffi 原生库）
+        if: steps.check.outputs.build == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          pnpm --filter petd deploy --prod --legacy build/petd
+          if ($LASTEXITCODE -ne 0) { throw "pnpm deploy 失败" }
+          foreach ($dir in @('src', 'scripts', 'assets')) {
+            Remove-Item "build/petd/$dir" -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          $koffi = Get-ChildItem node_modules/.pnpm -Directory -Filter '@koromix+koffi-win32-x64@*' | Select-Object -First 1
+          if (-not $koffi) { throw "找不到 @koromix/koffi-win32-x64" }
+          Copy-Item "$($koffi.FullName)/node_modules/@koromix" "build/petd/node_modules/@koromix" -Recurse -Force
+          if (-not (Test-Path 'build/petd/node_modules/@koromix/koffi-win32-x64/win32_x64/koffi.node')) {
+            throw "koffi 原生库缺失"
+          }
+
+      - name: 打包 Electron 应用
+        if: steps.check.outputs.build == 'true'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ELECTRON_MIRROR: https://npmmirror.com/mirrors/electron/
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node scripts/package-win.mjs $env:VERSION
+          if ($LASTEXITCODE -ne 0) { throw "打包失败" }
+
+      - name: 打成 zip
+        if: steps.check.outputs.build == 'true'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $appDir = Get-ChildItem 'build/out' -Directory | Select-Object -First 1
+          if (-not $appDir) { throw "打包输出目录为空" }
+          $zip = "build/dayu-pet-$env:VERSION-win-x64.zip"
+          Compress-Archive -Path $appDir.FullName -DestinationPath $zip -CompressionLevel Optimal
+          $size = [math]::Round((Get-Item $zip).Length / 1MB, 1)
+          echo "zip 大小：$size MB"
+          echo "ZIP=$zip" >> $env:GITHUB_ENV
+
+      - name: 发布 / 上传产物
+        if: steps.check.outputs.build == 'true'
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.version.outputs.tag }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          gh release create "$TAG" \
-            --target "$GITHUB_SHA" \
-            --title "$TAG" \
-            --notes "$VERSION" \
-            --latest
-          echo "已发布 $TAG"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG 已存在，上传产物"
+            gh release upload "$TAG" "$ZIP" --clobber
+          else
+            echo "创建 Release $TAG"
+            gh release create "$TAG" "$ZIP" \
+              --target "$GITHUB_SHA" \
+              --title "$TAG" \
+              --notes "$VERSION" \
+              --latest
+          fi
 
       - name: 汇总
+        shell: bash
         run: |
-          echo "### Release 结果" >> "$GITHUB_STEP_SUMMARY"
-          if [ "${{ steps.check.outputs.exists }}" = "true" ]; then
-            echo "- 版本 \`${{ steps.version.outputs.version }}\` 已发布过，未重复创建。" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "- 已发布新 Release：\`${{ steps.version.outputs.tag }}\`" >> "$GITHUB_STEP_SUMMARY"
-          fi
+          {
+            echo "### Release 结果"
+            if [ "${{ steps.check.outputs.build }}" = "true" ]; then
+              echo "- 版本 \`${{ steps.version.outputs.version }}\`：已构建并上传 \`dayu-pet-${{ steps.version.outputs.version }}-win-x64.zip\`"
+            else
+              echo "- 版本 \`${{ steps.version.outputs.version }}\`：Release 已有产物，跳过"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

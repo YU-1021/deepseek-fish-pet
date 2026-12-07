@@ -7,17 +7,24 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+// 打包成 exe 后：可写数据放 exe 同级的 data/ 下（解压即用，不往 Program Files 里写）
+const portableRoot = app.isPackaged ? path.dirname(app.getPath('exe')) : null;
 
 // The floating pet is a transparent always-on-top window. Chromium otherwise
 // backgrounds it and freezes the portrait webm / CSS animations.
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 
+// 注意：部分安全软件会把 Chromium 沙箱拦成「启动即崩」，而这个崩溃发生在主进程 JS 加载之前，
+// 应用自己没法兜底。发布包里附带的「启动（兼容模式）.bat」会用 --no-sandbox 启动。
+
 // 自带的 Chromium 缓存/单例锁如果落在 %APPDATA% 会被安全软件拦成 0x5（应用直接退出），
-// 默认把 userData 放到项目目录里；可用 PETUI_USER_DATA 覆盖。
+// 默认把 userData 放到项目目录里（打包版放 exe 旁的 data/）；可用 PETUI_USER_DATA 覆盖。
 const userDataDir = process.env.PETUI_USER_DATA?.trim()
   ? path.resolve(process.env.PETUI_USER_DATA.trim())
-  : path.resolve(here, '..', '.userdata');
+  : portableRoot
+    ? path.join(portableRoot, 'data', 'userdata')
+    : path.resolve(here, '..', '.userdata');
 try {
   fs.mkdirSync(userDataDir, { recursive: true });
   app.setPath('userData', userDataDir);
@@ -25,9 +32,11 @@ try {
   console.error('设置 userData 失败', error);
 }
 // petd 的 home 同样避开 %APPDATA%（Electron 进程在那边写文件会被安全软件拦），
-// 默认放到项目根目录的 .petd-home；第一次启动会把旧 %APPDATA% 数据迁移过来。
+// 默认放到项目根目录的 .petd-home（打包版放 exe 旁 data/petd）；第一次启动会把旧数据迁移过来。
 if (!process.env.PETD_HOME?.trim()) {
-  process.env.PETD_HOME = path.resolve(here, '..', '..', '..', '.petd-home');
+  process.env.PETD_HOME = portableRoot
+    ? path.join(portableRoot, 'data', 'petd')
+    : path.resolve(here, '..', '..', '..', '.petd-home');
 }
 try {
   fs.mkdirSync(process.env.PETD_HOME, { recursive: true });
@@ -56,6 +65,11 @@ function petdHome() {
   return path.join(base, 'dayu-pet', 'petd');
 }
 function petdEntry() {
+  // 打包版：petd 作为 extraResource 放在 resources/petd（asar 里的文件没法被 spawn）
+  if (app.isPackaged) {
+    const packaged = path.join(process.resourcesPath, 'petd', 'dist', 'index.js');
+    if (fs.existsSync(packaged)) return packaged;
+  }
   return path.resolve(here, '../../petd/dist/index.js');
 }
 /** 首次切到项目内 petd home 时，把旧 %APPDATA%\dayu-pet\petd 的数据搬过来（跳过语音缓存） */

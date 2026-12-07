@@ -23,6 +23,7 @@ shots/
 debug.log
 
 # ---- 本地快照、备份、素材包（体积大 / 与源码无关，不进仓库）----
+build/
 snapshots/
 app-modified-backup/
 .worktrees/
