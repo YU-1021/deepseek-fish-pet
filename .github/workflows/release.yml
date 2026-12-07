@@ -88,6 +88,20 @@ jobs:
         if: steps.check.outputs.build == 'true'
         run: pnpm -r build
 
+      - name: 确保 Electron 运行时
+        if: steps.check.outputs.build == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = 'apps/pet-ui/node_modules/electron/dist/electron.exe'
+          if (-not (Test-Path $exe)) {
+            Write-Host 'electron/dist 缺失（postinstall 被跳过），手动执行 install.js'
+            node 'apps/pet-ui/node_modules/electron/install.js'
+            if ($LASTEXITCODE -ne 0) { throw 'Electron 运行时下载失败' }
+          }
+          if (-not (Test-Path $exe)) { throw 'Electron 运行时仍然缺失' }
+          Write-Host 'Electron 运行时就绪'
+
       - name: 收集 petd（含 koffi 原生库）
         if: steps.check.outputs.build == 'true'
         shell: pwsh
